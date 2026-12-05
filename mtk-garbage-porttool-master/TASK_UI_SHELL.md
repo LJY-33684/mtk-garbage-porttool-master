@@ -37,11 +37,13 @@
 
 | 命令 | 输出 | 用途 |
 |---|---|---|
-| `python porttool_cli.py --version` | 版本号（如 `1.3.7.020`） | 版本展示 / 更新比较 |
+| `python porttool_cli.py --version` | 版本号（如 `1.3.7.032`） | 版本展示 / 更新比较 |
 | `python porttool_cli.py --chipsets` | 每行一个方案名 | 壳动态构建"芯片类型"下拉框 |
 | `python porttool_cli.py --items --chipset "<方案名>"` | 每行 `条目键=值`（true/false） | 壳动态构建"移植条目"勾选列表 |
 
 `--items` 输出的是该方案 `flags` 的**默认值**；壳勾选后通过 `port --item/--no-item` 回传。
+
+`configs.json` 顶层另有 `global_flags` 全局开关区（不属于任何方案），当前包含 `fit_base_size` 与 `ignore_sysimg_size_limit`。GUI 复选框初始值/切换方案复位值、CLI 未显式传参时的默认值，都从这里读取；`--items` 不重复输出这两个全局键。
 
 ## 5. 移植子命令 `port` / Port Subcommand
 
@@ -55,7 +57,7 @@ python porttool_cli.py port \
   [--out-type img|zip] \
   [--item <KEY>]... [--no-item <KEY>]... \
   [--patch-magisk] [--magisk-apk <路径>] [--target-arch arm64] \
-  [--clean-base] [--ignore-sysimg-size-limit] [--log-file <路径>]
+  [--clean-base] [--no-fit-base-size] [--ignore-sysimg-size-limit] [--log-file <路径>]
 ```
 
 > **路径提示 / Path Note**：所有镜像/目录路径参数请传**绝对路径**（CLI 启动后工作目录为工具目录 mtk-garbage-porttool-master/，相对路径会按工具目录解析，而非调用方当前目录）。
@@ -119,6 +121,7 @@ python porttool_cli.py port \
 | `single_simcard` / `dual_simcard` | 单 / 双卡配置 |
 | `fix_storage` | 存储修复·boot 侧（AMG 教程，仅 mt6572/mt6582/mt6592 方案提供）：收敛 fstab 外置存储声明（删除 `/devices/` 存储行、补标准 sdcard1/usbotg 行），并在 init.rc 删除 `ro.vold.primary_physical`、补充 protect 挂载 / `mount_all` / 存储 symlink，修复"单卡槽设备刷入后冒出多个损坏 SD 卡卷"的问题。多数设备此条目即可解决 |
 | `fix_storage_system` | 存储修复·system 侧（兜底，仅 mt6572/mt6582/mt6592 方案提供，默认关闭）：**仅当 fix_storage（boot 侧）修复后存储仍异常时勾选**。将底包 `system/bin/sdcard` + `system/bin/vold` 替换进移植源（对应 AMG 教程"6582 移植 6572 固件后仍异常时从同版本 6582 包提取这两个文件"）。带版本守卫：底包与移植源 Android 大版本不一致时自动跳过（vold/sdcard 跨版本不兼容），仅保留 boot 侧修复 |
+| `fix_volume_key` | 音量键修复（默认关闭，仅 mt6572/mt6582/mt6592 kernel-3.4.5 方案提供，按需勾选）：把移植源 `system/usr/keylayout/Generic.kl` 的 `key 2`/`key 4` 改写为 `VOLUME_DOWN`/`VOLUME_UP`，并同步校正 `mtk-kpd.kl`。适用于系统给 mtk-kpd 加载 Generic.kl、音量键上报 key2/key4 的个别 MTK 老设备（X1 口袋学习机 MT6582 实证：getevent 只见 KEY_3，音量键无响应）。 |
 | `generate_script` | 生成自动刷机脚本（**仅 zip 输出生效**；img 输出无卡刷脚本概念，CLI/GUI 会自动忽略该条目，非 bug） |
 | `legacy345_mode` | 3.4.5 跨版本标志（GPU 强制底包、勿单关）；仅 `kernel-3.4.5` 预设默认开 |
 | `patch_binder_kernel` | 3.4.5 binder waiter.private NULL 守卫：特征必须唯一，多处命中拒绝盲选；`beq site-0x50` 为待验证假设，回跳目标不合法则跳过并打印原因（不产出错误补丁） |
@@ -128,13 +131,14 @@ python porttool_cli.py port \
 
 > **§188 条目拆分说明（1.3.6.007 起）**：凡与上游（`ColdWindScholar/mtk-garbage-porttool` 的 `porttool/configs.py`）存在差异的移植条目，均拆为两条——**上游定点**（32 位原版行为，默认值继承拆分前）与**后引入扩展**（lib64/vendor/通配等本地新增维度，默认关）。GUI 勾"上游定点"= 对齐上游行为；勾"后引入扩展"= 启用本地扩展；两条都勾 = 拆分前完整行为。仅 `mt6572/mt6582/mt6592 kernel-3.4.67`（gralloc/hwcomposer/malidriver/ril/firmware/mddb/libshowlogo）与 `G79 (mt6735/mt6735m/mt6737)`（camera/malidriver/firmware/mddb/libshowlogo）执行拆分（上游有精确定义）；其余方案为本地自建、无上游对照，保持单条。**仅移植内核方案**已补回 `replace_firmware`/`replace_mddb`（上游行为：`etc/firmware` + `etc/mddb`，默认开启）。
 
-**独立开关（非移植条目，默认关）**：
+**独立开关（非移植条目）**：
 
 | 参数 | 说明 |
 |---|---|
-| `--ignore-sysimg-size-limit` | 忽略底包镜像大小限制：生成 system 镜像时不按底包文件大小封顶，直接按内容+64MiB预留生成。**适用场景**：底包 system 为 sparse（压缩）格式（文件大小≠分区容量，默认按文件大小封顶会导致镜像生成失败）、或内容+64MiB确实超出底包大小但用户明确要强制生成。注意：忽略限制后若内容超出目标分区实际容量，刷入可能越界写坏相邻分区导致变砖，需用户自行确认分区容量（GUI 侧对应移植条目最顶部的「忽略底包镜像大小限制」复选框，默认不勾） |
+| `--no-fit-base-size` | 关闭「按底包镜像大小打包」（默认取 `configs.json` → `global_flags.fit_base_size`，当前默认开启；GUI 对应「按照底包镜像大小打包」复选框，初始/复位值同源）。默认生成 system 镜像时按底包 system 分区大小打包：raw 底包取文件大小，sparse 底包取 sparse 头展开大小（total_blks×block_size），使 `/system` 铺满分区，避免开机就 90%+ 满。关闭后退回旧行为：按内容+预留大小生成，并用底包文件大小封顶。与 `--ignore-sysimg-size-limit` 同时使用时，忽略限制优先 |
+| `--ignore-sysimg-size-limit` | 忽略底包镜像大小限制：生成 system 镜像时不按底包大小封顶，直接按内容+64MiB预留生成。默认取 `configs.json` → `global_flags.ignore_sysimg_size_limit`（当前默认关闭；GUI 初始/复位值同源）。**适用场景**：已关闭「按底包镜像大小打包」且底包 system 为 sparse（压缩）格式（文件大小≠分区容量，按文件大小封顶会导致镜像生成失败）、或内容+64MiB确实超出底包大小但用户明确要强制生成。注意：忽略限制后若内容超出目标分区实际容量，刷入可能越界写坏相邻分区导致变砖，需用户自行确认分区容量 |
 
-> **L7 生效范围**：该开关仅在**生成 system 镜像**的路径生效（普通移植 + img/zip 输出，走 make_ext4fs 的两处生成点）。recovery-only / kernel-only 模式、non-SDAT 的 zip 输出、OPPO 解密 / LK 去警告面板均**不生成 system 镜像**，此开关无效果（GUI 侧这些模式不显示该复选框，CLI 传参时被忽略，属正常）。
+> **L7 生效范围**：上述两个开关仅在**生成 system 镜像**的路径生效（普通移植 + img 输出、SDAT zip 输出，走 make_ext4fs 的两处生成点）。recovery-only / kernel-only 模式、non-SDAT 的 zip 输出、OPPO 解密 / LK 去警告面板均**不生成 system 镜像**，这些开关无效果（GUI 侧这些模式不显示对应复选框，CLI 传参时被忽略，属正常）。
 
 ### 5.4 输出约定 / Outputs
 
@@ -290,7 +294,7 @@ python porttool_cli.py check-update --url "https://github.com/LJY-33684/mtk-garb
 
 ## 13. 版本 / Version
 
-- 本桥接接口随工具版本发布：当前 `1.3.7.020`（格式 = 主版本 `1.3` + beta号 `7` + p号 `020`；沿革：`1.3.6.003` +4 模块→`1.3.6.007`，+2→`1.3.6.009`（mddb 文件替换类型对冲 + wmt_launcher ramdisk 注入），+3→`1.3.6.012`（配置加载与内嵌表同步 / 单实例跳转 / 启动脚本前置检测）；`1.3.6.012` → `1.3.7.001` 属功能增强：升 z 位、p 重置 001，包含补全 Linux/ARM64 解密环境（随包 OpenSSL/brotli、OPPO 解密核心对齐、临时目录统一 `tmp/oppo_decrypt/`、窗口左上角 LOGO 图标显示、日志框一键清空）与合并独立 OPPO 工具的高通 QC OFP 分支（尾部 `0x7CEF` 页索引 + 加密 XML 分派、6 组密钥、Sahara/Chained 长度特判、PK zip 型固定密码解压、结构兜底）；`1.3.7.016`、`1.3.7.019` 为内部迭代，未单独发版；本版 `1.3.7.020` 是 `1.3.7.005` 之后首个公开发布版，累计 15 个修补模块（`1.3.7.016` 11 项 + `1.3.7.019` 3 项复验加固：自更新备份/回滚与更新包 SHA256、32 位架构拦截、OpenSSL 超时 + 本版 1 项自更新收尾：备份排除运行时目录、回滚保留 `out/`、`configs.json.bak`、可见重启窗口），详见 README 1.3.7.020 节）
+- 本桥接接口随工具版本发布：当前 `1.3.7.032`（格式 = 主版本 `1.3` + beta号 `7` + p号 `032`；沿革：`1.3.6.003` +4 模块→`1.3.6.007`，+2→`1.3.6.009`（mddb 文件替换类型对冲 + wmt_launcher ramdisk 注入），+3→`1.3.6.012`（配置加载与内嵌表同步 / 单实例跳转 / 启动脚本前置检测）；`1.3.6.012` → `1.3.7.001` 属功能增强：升 z 位、p 重置 001，包含补全 Linux/ARM64 解密环境（随包 OpenSSL/brotli、OPPO 解密核心对齐、临时目录统一 `tmp/oppo_decrypt/`、窗口左上角 LOGO 图标显示、日志框一键清空）与合并独立 OPPO 工具的高通 QC OFP 分支（尾部 `0x7CEF` 页索引 + 加密 XML 分派、6 组密钥、Sahara/Chained 长度特判、PK zip 型固定密码解压、结构兜底）；`1.3.7.016`、`1.3.7.019` 为内部迭代，未单独发版；`1.3.7.020` 是 `1.3.7.005` 之后首个公开发布版，累计 15 个修补模块（`1.3.7.016` 11 项 + `1.3.7.019` 3 项复验加固：自更新备份/回滚与更新包 SHA256、32 位架构拦截、OpenSSL 超时 + 本版 1 项自更新收尾：备份排除运行时目录、回滚保留 `out/`、`configs.json.bak`、可见重启窗口），详见 README 1.3.7.020 节；`1.3.7.026` 在 020 基础上修 6 个模块（底包大小打包 / 文件框焦点 / block bitmap 修复 / 生成流程接入 / 自查遍历修正 / global_flags 全局配置），p 号 020→026；`1.3.7.027` 在 026 基础上修 1 个模块（音量键修复），p 号 026→027；`1.3.7.028` 按反馈把 `fix_volume_key` 改为默认关闭，p 号 027→028；`1.3.7.030` 在 028 基础上修 2 个模块（ext4 位图位序修复 / 发布包 Unix 权限回归修复），p 号 028→030；`1.3.7.031` 在 030 基础上修 1 个模块（1KiB 块 ext4 位图 `s_first_data_block` 偏移修复），p 号 030→031；`1.3.7.032` 在 031 基础上修 1 个模块（自更新备份完整性标记），p 号 031→032）
 - 版本号唯一入口：`porttool/utils.py` 的 `tool_version`（`--version`、日志、zip 内 ui_print 均跟随）
 - 随包开发自检脚本：`porttool/test_legacy345.py` 仅保留在源码树用于 3.4.5 回归自检（37 项），不再打入发行 zip；只在手动执行时运行，不影响正常启动
 

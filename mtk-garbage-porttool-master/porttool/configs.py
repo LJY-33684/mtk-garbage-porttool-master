@@ -7,6 +7,12 @@ _ROOT = op.dirname(op.dirname(op.abspath(__file__)))
 
 import json
 
+# 全局开关默认值（不随移植方案变化；可由 configs.json 的 global_flags 覆盖）
+global_flags = {
+    'fit_base_size': True,
+    'ignore_sysimg_size_limit': False,
+}
+
 # configs for porttool
 support_chipset_portstep = {
     'mt6572/mt6582/mt6592 kernel-3.4.5 (Android 4.x-7.x)': {
@@ -28,6 +34,7 @@ support_chipset_portstep = {
             'replace_firmware': True,
             'replace_mddb': True,
             'replace_mtk-kpd': True,
+            'fix_volume_key': False,
             'replace_wifi': True,
             'fix_storage': True,
             'enable_adb': True,
@@ -1755,7 +1762,14 @@ CONFIG_LOAD_MESSAGE = ""
 if op.isfile(_configs_path):
     try:
         with open(_configs_path, 'r', encoding='utf-8-sig') as c:
-            support_chipset_portstep = json.load(c)
+            _config_data = json.load(c)
+        if not isinstance(_config_data, dict):
+            raise ValueError('configs.json 顶层必须是对象')
+        # 全局开关单独存放，不混入方案列表；缺失时保留内嵌默认值
+        _global_data = _config_data.pop('global_flags', None)
+        if isinstance(_global_data, dict):
+            global_flags.update(_global_data)
+        support_chipset_portstep = _config_data
     except (json.JSONDecodeError, ValueError) as e:
         CONFIG_LOAD_STATE = "embedded_fallback"
         CONFIG_LOAD_MESSAGE = "%s: %s" % (type(e).__name__, e)
@@ -1765,7 +1779,8 @@ else:
     CONFIG_LOAD_STATE = "generated_default"
     try:
         with open(_configs_path, 'w', encoding='utf-8') as c:
-            json.dump(support_chipset_portstep, c, indent=4, ensure_ascii=False)
+            json.dump({**support_chipset_portstep, 'global_flags': global_flags},
+                      c, indent=4, ensure_ascii=False)
     except OSError as e:
         CONFIG_LOAD_MESSAGE = str(e)
         print(f"[警告] 无法生成 configs.json（{e}），使用内嵌默认配置", file=sys.stderr)

@@ -84,12 +84,19 @@ def build_items(chipset, item_ons, item_offs, extra):
         items[k] = True
     for k in item_offs:
         items[k] = False
-    # 附加项（Magisk / 清理缓存 / 忽略底包镜像大小限制）
+    # 附加项（Magisk / 清理缓存 / 按底包大小打包 / 忽略底包镜像大小限制）
     items['patch_magisk'] = extra.get('patch_magisk', False)
     items['magisk_apk'] = extra.get('magisk_apk', '')
     items['target_arch'] = extra.get('target_arch', 'arm64')  # #175：与 argparse default 一致
     items['clean_base_after'] = extra.get('clean_base_after', False)
-    items['ignore_sysimg_size_limit'] = extra.get('ignore_sysimg_size_limit', False)
+    _fit = extra.get('fit_base_size')
+    if _fit is None:
+        _fit = global_flags.get('fit_base_size', True)
+    items['fit_base_size'] = bool(_fit)
+    _ignore = extra.get('ignore_sysimg_size_limit')
+    if _ignore is None:
+        _ignore = global_flags.get('ignore_sysimg_size_limit', False)
+    items['ignore_sysimg_size_limit'] = bool(_ignore)
     return items
 
 
@@ -169,7 +176,8 @@ def cmd_port(a, log):
     items = build_items(chipset, a.item or [], a.no_item or [],
                         {'patch_magisk': a.patch_magisk, 'magisk_apk': a.magisk_apk,
                          'target_arch': a.target_arch, 'clean_base_after': a.clean_base,
-                         'ignore_sysimg_size_limit': getattr(a, 'ignore_sysimg_size_limit', False)})
+                         'fit_base_size': getattr(a, 'fit_base_size', None),
+                         'ignore_sysimg_size_limit': getattr(a, 'ignore_sysimg_size_limit', None)})
 
     # #70：img 输出无卡刷脚本概念，generate_script 会被自动忽略——显式提示，避免静默
     if genimg and items.get('generate_script'):
@@ -315,8 +323,8 @@ def main(argv=None):
         sys.stderr.write("[错误] 需要 Python 3.10+，当前：%s\n" % sys.version.split()[0])
         return 1
     # 延迟 import：确保低版本 Python 在版本探测后才会碰到 match-case 语法
-    global support_chipset_portstep, portutils, tool_version, tool_author
-    from porttool.configs import support_chipset_portstep
+    global support_chipset_portstep, global_flags, portutils, tool_version, tool_author
+    from porttool.configs import support_chipset_portstep, global_flags
     from porttool.utils import portutils, tool_version, tool_author
     p = argparse.ArgumentParser(
         prog='porttool_cli',
@@ -343,7 +351,8 @@ def main(argv=None):
     sp.add_argument('--magisk-apk', default='', help='Magisk APK 路径')
     sp.add_argument('--target-arch', default='arm64', help='目标架构（默认 arm64，与 GUI 一致；arm64→arm64-v8a，arm→armeabi-v7a）')
     sp.add_argument('--clean-base', action='store_true', help='完成后清除 base 缓存目录')
-    sp.add_argument('--ignore-sysimg-size-limit', action='store_true', help='忽略底包镜像大小限制：不按底包大小封顶，直接按内容+64MiB预留生成（sparse 压缩底包/内容超限时用）')
+    sp.add_argument('--no-fit-base-size', dest='fit_base_size', action='store_false', default=None, help='不按底包 system 分区大小打包（默认取 configs.json 的 global_flags.fit_base_size；关闭后退回按内容大小封顶）')
+    sp.add_argument('--ignore-sysimg-size-limit', action='store_true', default=None, help='忽略底包镜像大小限制：不按底包大小封顶，直接按内容+64MiB预留生成（默认取 configs.json 的 global_flags.ignore_sysimg_size_limit；sparse 压缩底包/内容超限时用）')
     sp.add_argument('--log-file', default='', help='额外日志文件（stdout 照常输出）')
 
     # lk

@@ -18,6 +18,7 @@
             "replace_firmware": true,
             "replace_mddb": true,
             "replace_mtk-kpd": true,
+            "fix_volume_key": false,
             "replace_wifi": true,
             "fix_storage": true,
             "enable_adb": true,
@@ -1732,5 +1733,9 @@
                 "etc/mddb"
             ]
         }
+    },
+    "global_flags": {
+        "fit_base_size": true,
+        "ignore_sysimg_size_limit": false
     }
 }

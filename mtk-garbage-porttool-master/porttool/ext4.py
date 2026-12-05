@@ -716,7 +716,7 @@ class Inode:
         inode_usage_bitmap_offset = self.volume.group_descriptors[group_idx].bg_inode_bitmap * self.volume.block_size
         inode_usage_byte = self.volume.read(inode_usage_bitmap_offset + bitmap_bit // 8, 1)[0]
 
-        return ((inode_usage_byte >> (7 - bitmap_bit % 8)) & 1) != 0
+        return ((inode_usage_byte >> (bitmap_bit % 8)) & 1) != 0
 
     @property
     def mode_str(self):

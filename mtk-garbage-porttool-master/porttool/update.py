@@ -259,6 +259,15 @@ UPDATE_BACKUP_IGNORE = (
     "*.log",
 )
 
+# 备份完整性标记放在备份目录旁边，而不是目录内部：这样回滚时不会把标记
+# 复制回程序目录，也不会把上一次的旧标记误当成新备份完成的证据。
+UPDATE_BACKUP_MARKER_SUFFIX = ".complete"
+UPDATE_BACKUP_MARKER_CONTENT = "mtk-porttool-backup-v1\n"
+
+
+def _update_backup_marker(backup_root):
+    return Path(str(backup_root) + UPDATE_BACKUP_MARKER_SUFFIX)
+
 
 def prepare_update_backup(app_root, backup_root):
     """备份程序目录，但跳过可再生成的运行时产物。
@@ -267,9 +276,18 @@ def prepare_update_backup(app_root, backup_root):
     ``out/`` 可能有几百 MB 到几 GB，更新前的备份会白白复制这些文件。
     这里用 ``shutil.copytree`` 统一两端的排除规则；``symlinks=True`` 保留
     Linux 包内已有的符号链接。
+
+    备份完成后写一个同级 ``<backup>.complete`` 标记，供替换脚本判断备份
+    是否完整。标记只在 ``copytree`` 成功返回后写入；复制中途失败时不会留下
+    标记，脚本即使被误启动也会拒绝覆盖。
     """
     app_root = Path(app_root)
     backup_root = Path(backup_root)
+    marker = _update_backup_marker(backup_root)
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        pass
     if backup_root.exists():
         shutil.rmtree(backup_root, ignore_errors=True)
     shutil.copytree(
@@ -278,6 +296,7 @@ def prepare_update_backup(app_root, backup_root):
         symlinks=True,
         ignore=shutil.ignore_patterns(*UPDATE_BACKUP_IGNORE),
     )
+    marker.write_text(UPDATE_BACKUP_MARKER_CONTENT, encoding="utf-8")
 
 
 def launch_update_installer(stage_root, zip_path=None):
@@ -301,10 +320,15 @@ def launch_update_installer(stage_root, zip_path=None):
             f'set "SRC={stage_root}"\n'
             f'set "DST={app_root}"\n'
             f'set "BACKUP={backup_root}"\n'
+            'set "BACKUP_MARKER=%BACKUP%.complete"\n'
             f'set "ZIP={zip_path}"\n'
             '"%SystemRoot%\\System32\\ping.exe" -n 4 127.0.0.1 >nul\n'
+            'if not exist "%BACKUP_MARKER%" (\n'
+            '  echo [ERROR] backup incomplete before update > "%TEMP%\\mtk_porttool_update_error.log"\n'
+            '  exit /b 1\n'
+            ')\n'
             'if not exist "%BACKUP%\\main.py" (\n'
-            '  echo [ERROR] backup missing before update > "%TEMP%\\mtk_porttool_update_error.log"\n'
+            '  echo [ERROR] backup main.py missing before update > "%TEMP%\\mtk_porttool_update_error.log"\n'
             '  exit /b 1\n'
             ')\n'
             'if exist "%DST%\\configs.json" copy /y "%DST%\\configs.json" "%DST%\\configs.json.bak" >nul\n'
@@ -346,8 +370,12 @@ def launch_update_installer(stage_root, zip_path=None):
             f'BACKUP="{backup_root}"\n'
             f'APP="{app_root}"\n'
             f'STAGE="{stage_root}"\n'
-            'if [ ! -d "$BACKUP" ]; then\n'
-            '  echo "[ERROR] backup missing before update" >&2\n'
+            'if [ ! -f "$BACKUP.complete" ]; then\n'
+            '  echo "[ERROR] backup incomplete before update" >&2\n'
+            '  exit 1\n'
+            'fi\n'
+            'if [ ! -f "$BACKUP/main.py" ]; then\n'
+            '  echo "[ERROR] backup main.py missing before update" >&2\n'
             '  exit 1\n'
             'fi\n'
             'if [ -f "$APP/configs.json" ]; then\n'

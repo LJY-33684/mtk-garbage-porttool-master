@@ -23,7 +23,7 @@ total_inodes = sb.s_inodes_count
 def bitmap_bit(offset, bit):
     f.seek(offset + bit // 8)
     b = f.read(1)[0]
-    return bool(b & (1 << (7 - bit % 8)))
+    return bool(b & (1 << (bit % 8)))
 
 def inode_bitmap_bit(inode_idx):
     g, idx = divmod(inode_idx - 1, sb.s_inodes_per_group)
@@ -31,7 +31,8 @@ def inode_bitmap_bit(inode_idx):
     return bitmap_bit(bmap * bs, idx)
 
 def block_bitmap_bit(block_idx):
-    g, idx = divmod(block_idx, sb.s_blocks_per_group)
+    # 1KiB 块镜像 s_first_data_block=1，位图位 0 对应块 1。
+    g, idx = divmod(block_idx - sb.s_first_data_block, sb.s_blocks_per_group)
     bmap = v.group_descriptors[g].bg_block_bitmap
     return bitmap_bit(bmap * bs, idx)
 
@@ -108,8 +109,8 @@ def walk(inode, path):
             head = child.open_read().read(10)
             if head == MARKER:
                 errors.append('%s: 仍是 !<symlink> 标记文件' % (path + '/' + name))
-        if ftype == InodeType.DIRECTORY:
-            walk(child, path + '/' + name)
+        # 所有类型都要继续检查；只递归目录会漏掉普通文件的数据块
+        walk(child, path + '/' + name)
 
 walk(v.root, '')
 print('  检查文件/链接/目录 inode 数: %d, 引用数据块数: %d' % (len(checked_inodes), len(checked_blocks)))

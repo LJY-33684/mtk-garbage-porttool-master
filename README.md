@@ -1,6 +1,6 @@
 # MTK低端机ROM移植工具 / MTK Low-End Device ROM Porting Tool
 
-> 当前版本 / Current version：**1.3.7.020**
+> 当前版本 / Current version：**1.3.7.032**
 
 > **仓库地址 / Repository：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -167,6 +167,7 @@ This is a ROM porting assistance tool specifically designed for MTK low-end chip
 | GPU Mali 驱动 | Mali 图形驱动 |
 | mddb 传感器坐标 | 传感器坐标数据 |
 | 按键布局 mtk-kpd | 按键映射布局 |
+| 音量键修复 | 把 Generic.kl 的 key2/key4 映射为 VOLUME_DOWN/VOLUME_UP（MTK 老设备音量键修复，默认关闭，按需勾选） |
 | 电源 HAL | power HAL |
 | 基带 RIL | 通信基带 HAL |
 | 传感器 HAL | sensors |
@@ -374,15 +375,47 @@ This tool is intended only for technical learning and exchange regarding ROM por
 <a name="recent-updates"></a>
 ## 近期更新 / Recent Updates
 
-- **1.3.7.020**（相对上一公开发布版 1.3.7.005 的累计更新 / cumulative since 1.3.7.005）
-  - **发布口径 / Release scope**：`1.3.7.016`、`1.3.7.019` 为内部迭代，未单独发版；本次是 `1.3.7.005` 之后首个公开发布版，累计 15 个修补模块（016 11 项 + 019 3 项 + 020 1 项）。
+- **1.3.7.032**（自更新备份完整性标记 / self-update backup completeness marker）
+  - **问题 / Fix**：更新替换脚本原先只检查 `<工具目录>.backup/main.py` 是否存在；若备份复制在写完 `main.py` 后中途失败、文件被安全软件清理，仍可能把半截备份当成完整备份。`update.py` 现在只在 `shutil.copytree` 完整返回后写入同级 `<backup>.complete` 标记（内容 `mtk-porttool-backup-v1`），Windows `.bat` 与 Linux `.sh` 替换脚本先检查标记、再检查 `main.py`；复制失败不会留下标记，脚本拒绝覆盖
+  - **标记位置 / Marker placement**：标记放在备份目录旁边而不是目录内部，回滚时不会被复制回程序目录，也不会把上一次的旧标记误当成新备份完成的证据；每次备份前会先删除旧标记
+  - **实证 / Validation**：临时目录构造含 `out/` 与旧半截备份的测试树，`prepare_update_backup()` 生成完整备份并写标记，`out/` 被排除；模拟 `copytree` 抛错时标记不存在；Windows `.bat` 与 Linux `.sh` 生成脚本均包含标记检查与 `main.py` 检查
+  - **版本号 / Versioning**：031 + 1 个修补模块（自更新备份完整性）→ `1.3.7.032`
+- **1.3.7.031**（1KiB 块 ext4 位图偏移修复 / 1KiB block ext4 bitmap offset fix）
+  - **问题 / Fix**：块号转块位图索引时补上 `s_first_data_block`。1KiB 块镜像该值为 1，原先直接 `divmod(block, blocks_per_group)` 会把块 772 的位算成 771；涉及 `symlink_fix.py` 的 `_free_block`、`verify_image_integrity`、`fix_block_bitmaps`（含末组有效位数）与 `fscheck.py`
+  - **实证 / Validation**：1KiB 干净镜像 `fscheck` 0 错误，`fix_block_bitmaps` 返回 0 且镜像 SHA256 不变；1KiB `!<symlink>` 镜像转换后邻居文件的数据块仍保持标记；4KiB 干净镜像同样 0 修复，030 的 X1 4KiB 产物 `fscheck` 仍为 0 错误，旧 16:33 产物仍准确报 168 个未标记块
+  - **版本号 / Versioning**：030 + 1 个修补模块（1KiB 块位图偏移）→ `1.3.7.031`
+- **1.3.7.030**（ext4 位序修复 + 打包权限回归修复 / ext4 bitmap bit order & zip permission regression）
+  - **位序修复 / Bit order fix**：`symlink_fix.py`、`ext4.py`、`fscheck.py` 中 10 处 `1 << (7 - bit % 8)` 全部改为标准的 `1 << (bit % 8)`（ext4 位图为字节内低位在前，覆盖 7 个函数/位置）。涉及 `_free_block`、`verify_image_integrity`、`fix_inode_bitmaps`、`fix_block_bitmaps` 的置位/清位与空闲计数、`Inode.is_in_use`、`fscheck.py`
+  - **实证 / Validation**：原厂 PA03 system.img 修复前 `fscheck` 报 13 个假错误（10 块 + 3 inode），修复后 0 错误；028 生成的 16:00/16:33 两套 system.img 用修复后的检查器实测 168 个真实文件块未标记（`/app/Bluetooth/Bluetooth.apk`、`/bin/6620_launcher` 等），说明旧产物已受污染，需重新生成，不能直接复用
+  - **打包权限回归 / Packaging permission regression**：`build_zip.py` 现在为全部条目写入 Unix host（`create_system=3`），`run.sh`、`cnfix.sh`、`bin/linux/**` 统一 0755，恢复 020 的发布包权限；避免 Linux 解压后 `./run.sh` 与自更新 `exec "$APP/run.sh"` 出现 Permission denied
+  - **版本号 / Versioning**：028 + 2 个修补模块（位序修复 / 打包权限）→ `1.3.7.030`
+- **1.3.7.028**（音量键修复改为默认关闭 / volume key fix off by default）
+  - **按反馈调整 / Feedback adjustment**：`fix_volume_key` 保留为可选项，但 `configs.json` 与 `configs.py` 默认改为 `False`（不勾选）；只有 GUI 手动勾选「音量键修复（Generic.kl key2/key4）」或 CLI 显式 `--item fix_volume_key` 时才执行
+  - **原因 / Reason**：该问题只在个别设备（X1 MT6582 / BEANSTALK 7.1.2）出现；同方案、同移植源的其他设备此前音量键正常，不应默认改写 `Generic.kl` 的数字键映射
+  - **版本号 / Versioning**：027 + 1 个修补模块（默认开关）→ `1.3.7.028`
+- **1.3.7.027**（音量键修复 / volume key fix）
+  - **新增条目 / New item**：`configs.json` 与 `configs.py` 的 `mt6572/mt6582/mt6592 kernel-3.4.5` 方案新增 `fix_volume_key`（默认开启；1.3.7.028 起改为默认关闭）；GUI 显示为「音量键修复（Generic.kl key2/key4）」，CLI 可用 `--item fix_volume_key` / `--no-item fix_volume_key` 覆盖
+  - **修复逻辑 / Fix logic**：`utils.py` 在 system 移植阶段把 `usr/keylayout/Generic.kl` 的 `key 2` / `key 4` 改写为 `VOLUME_DOWN` / `VOLUME_UP`，并同步校正 `mtk-kpd.kl`；幂等，文件缺失或已是目标映射时跳过并打印原因
+  - **实证 / Validation**：X1 口袋学习机（MT6582 / BEANSTALK 7.1.2）`getevent` 只出 `KEY_3`（键码 4），系统给 mtk-kpd 加载 `Generic.kl`，原文件把 key4 映射成字符 `3`；修复结果与设备实测文件 `Generic.kl.fixed_lf` 的 SHA256 完全一致（`1189FD5A70ACA910C1EC084AD4EFA37F96D0DABDD192047CD72156C716F10F03`）
+  - **自查 / Self-check**：对 `out/20261204-16：33：59/system.img` 运行 `fscheck.py`：2139 inode / 159171 数据块，0 错误；注意该已刷镜像仍是旧 `Generic.kl`，需重跑移植或重打镜像后本条修复才进入产物
+  - **版本号 / Versioning**：026 + 1 个修补模块（音量键修复；`configs` / `ui` 为同一条目配套）→ `1.3.7.027`
+- **1.3.7.026**（底包大小打包 + 文件框焦点 + ext4 block bitmap + 全局配置 / fit-size, dialog focus, block bitmap & global flags）
+  - **按底包镜像大小打包 / Fit base image size**：GUI 移植条目新增「按照底包镜像大小打包」复选框（位于「忽略底包镜像大小限制」上方），切换方案时复位；`utils.py` 新增 `fit_base_size` 尺寸策略与 `__calc_system_img_size()`：raw 底包取文件大小，sparse 底包取 `total_blks * blk_size`，关闭时退回旧的内容+预留封顶逻辑；CLI 新增 `--no-fit-base-size`
+  - **文件框焦点修复 / File dialog focus fix**：包装 `_askopenfilename` / `_askdirectory` 强制传 `parent`；新增原生对话框存活计数 `_native_dialog_depth` 与 `_file_chooser_active`；`FileChooser.transient(parent.winfo_toplevel())`；日志区悬停聚焦在对话框活跃时直接返回，避免主界面抢焦点把文件选择框挡到后面
+  - **block bitmap 修复 / Block bitmap repair**：`symlink_fix.py` 新增 `fix_block_bitmaps()`，遍历所有可达 inode 的 extent/xattr 块，并补标记各组 block bitmap / inode bitmap / inode table 元数据块；按位图重算 `bg_free_blocks_count`、超级块空闲块计数并重算 `GDT_CSUM`，修复 `make_ext4fs` 漏标数据块与 inode table 尾部块
+  - **生成流程接入 / Pipeline hook**：`utils.py` 的 raw/SDAT 与直接 system.img 两条生成路径，都在 inode bitmap 修复后调用 block bitmap 修复，再执行一致性自查
+  - **自查遍历修正 / Verifier traversal fix**：`verify_image_integrity()` 与 `fscheck.py` 不再只递归目录，普通文件/符号链接的 inode 与数据块也纳入检查，避免只报目录块、漏报文件块
+  - **全局开关配置 / Global flags**：`configs.json` 顶层新增 `global_flags`（`fit_base_size` / `ignore_sysimg_size_limit`），GUI 初始值/切换方案复位值与 CLI 未显式传参默认值统一从该区读取；`configs.py` 加载时把全局区与方案列表分离，旧配置缺该键时回退内嵌默认值，配置文件缺失时生成的新 `configs.json` 也包含该区
+  - **实测 / Validation**：4.6GB system.img 副本修复前 7 个数据块 + 61 个元数据块未标记；修复后共补 68 块，`fscheck` 检查 2139 inode / 159171 数据块 0 错误，组/超级块空闲计数一致
+  - **版本号 / Versioning**：020 + 6 个修补模块（`ui.py` / `utils.py` / `porttool_cli.py` / `symlink_fix.py` / `fscheck.py` / `configs.py` 全局配置）→ `1.3.7.026`
+- **1.3.7.020**（§203 复验修补 / post-audit fix）
   - **自更新备份瘦身 / Lean update backup**：备份改用 `shutil.copytree` 并排除 `out/`、`tmp/`、`ramdisk/`、`kernel/`、`bootinfo/`、`__pycache__/`、`.git/`、`*.log`，不再把用户解包产生的几百 MB 到几 GB 运行时目录复制进 `<app>.backup`；保留 `configs.json` 等配置
   - **回滚保留运行时 / Runtime-safe rollback**：Windows 与 Linux 的回滚不再镜像删除工具目录，只把备份中的代码/配置覆盖回原位，避免失败回滚把用户 `out/` 一并删掉
   - **配置备份 / Config backup**：覆盖更新前把现有 `configs.json` 复制为 `configs.json.bak`，手工改过配置的用户可一键恢复
   - **重启窗口 / Restart window**：Windows 更新成功后用独立 `cmd /c` 窗口重启 `run.bat`，脚本错误和 `pause` 提示不再被 `/B` 隐藏
   - **打包清理 / Package cleanup**：发行 zip 不再包含 `porttool/test_legacy345.py`（仅源码树保留用于手动回归）；`获取brotli解压组件.bat` 移除 `ghfast.top`、`mirror.ghproxy.com` 两个第三方镜像，仅保留 Google 官方 GitHub 地址与固定 SHA256 校验
-  - **版本号 / Versioning**：`1.3.7.005` + 15 个修补模块（`1.3.7.016` 11 项 + `1.3.7.019` 3 项 + 本版 1 项 `update.py` 自更新备份/回滚/配置/重启）→ `1.3.7.020`；016/019 未单独发版
-- **1.3.7.019**（§202 复验加固 / 内部迭代，未单独发版）
+  - **版本号 / Versioning**：019 + 1 个修补模块（`update.py` 自更新备份/回滚/配置/重启）→ `1.3.7.020`
+- **1.3.7.019**（§202 复验加固 / post-audit hardening）
   - **自更新备份/回滚 / Self-update backup & rollback**：替换前把当前程序目录完整备份到同级 `<app>.backup`；Windows 用 `robocopy /MIR` 先备份，覆盖失败时用备份镜像回滚；Linux 用 `cp -a` 备份 + `set -eu`，复制失败先删除半覆盖目录再从备份恢复；不再出现“新 .py + 旧 .pyd”的半覆盖状态
   - **更新包 SHA256 / Update SHA256**：`latest_version.txt` 新增 `update_sha256=`，`download_update()` 边下载边计算 SHA256，与远端字段不一致时删除下载文件并拒绝安装
   - **更新期间拦截与清理 / Update guard & cleanup**：移植流程 `is_running` 时点击“下载并安装”直接提示并拒绝；替换成功后删除 `mtk_porttool_update.zip` 与解压暂存目录，失败路径也清理下载文件
@@ -390,7 +423,7 @@ This tool is intended only for technical learning and exchange regarding ROM por
   - **OpenSSL 超时 / OpenSSL timeout**：`_openssl_decrypt()` 增加 120s 超时并捕获 `TimeoutExpired`，大块解密卡住时不再无限挂起
   - **fsutil 内联 / fsutil inline**：将仅 `oppo_decrypt.py` 使用的 `porttool/fsutil.py` 两个函数内联回解密模块，移除独立小模块；独立 OPPO 工具同步同一改法
   - **版本号 / Versioning**：016 + 3 个修补模块（自更新加固 / 架构检测 / OpenSSL 超时）→ `1.3.7.019`
-- **1.3.7.016**（11 项健壮性与可移植性修补 / 内部迭代，未单独发版）
+- **1.3.7.016**（11 项健壮性与可移植性修补 / 11 robustness & portability fixes）
   - **x86_64 magiskboot / x86_64 magiskboot**：`bin/linux/x86_64/magiskboot` 原为误放的 aarch64 ELF，现替换为官方 Magisk v31.1 的 x86_64 静态二进制；启动时按 ELF `e_machine` 校验主机架构，错放时明确报错而不是执行失败
   - **Linux 可执行权限 / Linux executable bits**：`run.sh`、`cnfix.sh`、`bin/linux/**` 在 git index 与 release zip 中统一为 `0755`（zip `create_system=3`），避免 Linux 解压后 Permission denied
   - **启动前置检查 / Startup preflight**：`run.sh` 先检查 `python3` 是否存在且版本 ≥ 3.10，缺失/过低时中文报错并 `exit 1`；Windows `run.bat` 保留同类检查

@@ -14,7 +14,7 @@ from sys import stdout
 from hashlib import md5, sha256
 from .bootimg import unpack_bootimg, repack_bootimg
 from .imgextractor import Extractor, is_sparse_image, EXT4_SPARSE_HEADER_LEN
-from .symlink_fix import fix_symlinks, fix_inode_bitmaps, verify_image_integrity
+from .symlink_fix import fix_symlinks, fix_inode_bitmaps, fix_block_bitmaps, verify_image_integrity
 from .configs import (
     make_ext4fs_bin,
     magiskboot_bin,
@@ -335,7 +335,7 @@ def _print_rows(std, title, rows):
         print(f"{prefix}{k}：{v}", file=std)
 
 
-tool_author = 'affggh'; tool_version = '1.3.7.020'
+tool_author = 'affggh'; tool_version = '1.3.7.032'
 
 class proputil:
     def __init__(self, propfile: str):
@@ -2329,6 +2329,41 @@ class portutils:
                             continue
                         print(f"  - 替换 {f}（{_desc}，sha256:{_digest}，底包 -> 移植源）", file=self.std)
                     print(f"  - system侧存储修复完成", file=self.std)
+                case 'fix_volume_key':
+                    # X1 口袋学习机（MT6582 / BEANSTALK 7.1.2）实证：
+                    # 系统给 mtk-kpd 加载的是 Generic.kl，而 Generic.kl 把 key2/key4
+                    # 映射成字符 '1'/'3'；音量键实际上报 key2/key4（getevent 只见 KEY_3），
+                    # 因此音量键无响应。按设备实测结果改写为 VOLUME_DOWN/VOLUME_UP。
+                    # 同时检查 mtk-kpd.kl，避免某些底包把音量键映射写反。
+                    print(f"【移植项】修复音量键（Generic.kl key2/key4）...", file=self.std)
+                    _fixed = 0
+                    for _rel in ('usr/keylayout/Generic.kl', 'usr/keylayout/mtk-kpd.kl'):
+                        _p = port_prefix.joinpath(_rel)
+                        if not _p.is_file():
+                            print(f"  - 跳过 {_rel}（移植源中不存在）", file=self.std)
+                            continue
+                        try:
+                            _raw = _p.read_bytes()
+                        except OSError as _e:
+                            print(f"  - 跳过 {_rel}（读取失败：{_e}）", file=self.std)
+                            continue
+                        _new = re.sub(rb'(?m)^(key\s+2)\s+[^\r\n]*',
+                                      b'key 2     VOLUME_DOWN', _raw)
+                        _new = re.sub(rb'(?m)^(key\s+4)\s+[^\r\n]*',
+                                      b'key 4     VOLUME_UP', _new)
+                        if _new == _raw:
+                            print(f"  - {_rel} 已是音量键映射，无需修改", file=self.std)
+                            continue
+                        try:
+                            _clear_attrs(_p)
+                            _p.write_bytes(_new)
+                        except OSError as _e:
+                            print(f"  - 跳过 {_rel}（写入失败：{_e}）", file=self.std)
+                            continue
+                        _fixed += 1
+                        print(f"  - 已修复 {_rel}：key2 -> VOLUME_DOWN、key4 -> VOLUME_UP", file=self.std)
+                    if _fixed == 0:
+                        print(f"  - 未改动（目标文件缺失或已修复）", file=self.std)
                 case 'enable_adb':
                     print(f"【移植项】开启ADB调试...", file=self.std)
                     build_prop_path = port_prefix.joinpath("build.prop")
@@ -2568,22 +2603,7 @@ class portutils:
             fit_size = self.__pack_fit_size()
             sys_size = stat(self.sysimg).st_size
             is_sparse, real_size = self._is_sparse_img(self.sysimg)
-            if self.items.get('ignore_sysimg_size_limit', False):
-                # 用户显式勾选"忽略底包镜像大小限制"：不按底包大小封顶，按内容+64MiB预留直接生成
-                # （sparse 底包文件大小≠分区容量，不勾时按文件大小封顶会错误卡死生成）
-                # S1 修复：变砖风险提示无条件输出（raw 底包 sys_size=分区容量，勾选后同样取消安全上限）
-                print(f"  - 警告：已忽略底包镜像大小限制，按内容+64MiB预留直接生成（不按底包大小封顶）；若目标分区装不下，可能产生超分区镜像，刷入可能越界写坏相邻分区导致变砖，刷入前请自行确认分区容量", file=self.std)
-                if is_sparse:
-                    real_mb = real_size // (1024 * 1024) if real_size else '?'
-                    print(f"  - 警告：底包 system 为 sparse（压缩）格式（文件 {sys_size//(1024*1024)} MiB，真实展开约 {real_mb} MiB），已忽略大小限制直接生成", file=self.std)
-                img_size = fit_size
-            else:
-                if is_sparse:
-                    print(f"  ⚠ 提示：检测到底包 system 为 sparse（压缩）格式（文件 {sys_size} 字节 ≈ {sys_size//1024//1024} MiB，真实展开约 {real_size//1024//1024 if real_size else '?'} MiB），文件大小≠分区容量，按文件大小封顶可能导致镜像生成失败；如需按内容直接生成，请勾选「忽略底包镜像大小限制」", file=self.std)
-                if fit_size > sys_size:
-                    over = fit_size - sys_size
-                    print(f"  ⚠ 警告：内容预估(含64MiB预留)超底包 {over//(1024*1024)} MiB（预估 {fit_size} 字节 > 底包 {sys_size} 字节），已按底包大小封顶；若实际打包失败，说明 /system 内容装不下，请精简后重试", file=self.std)
-                img_size = min(fit_size, sys_size)
+            img_size = self.__calc_system_img_size(fit_size, sys_size, is_sparse, real_size)
             
             print(f"【生成镜像】创建system_raw.img（大小：{round(img_size/(1024**3),2)}GB）...", file=self.std)
             # 先生成 raw 镜像（symlink/bitmap/一致性修复需在 raw 上执行），
@@ -2603,8 +2623,12 @@ class portutils:
                     unlink(str(self.outdir.joinpath("system_raw.img")))
                 # M1 修复：sparse 且未勾选时，异常文案指向勾选开关而非"精简"
                 _hint = "若因内容超出镜像容量，请精简 /system 后重试"
-                if is_sparse and not self.items.get('ignore_sysimg_size_limit', False):
-                    _hint = "底包为 sparse（压缩）格式且未勾选「忽略底包镜像大小限制」（CLI：--ignore-sysimg-size-limit），按文件大小封顶可能不足；请勾选后重试"
+                if self.items.get('ignore_sysimg_size_limit', False):
+                    _hint = "已忽略底包大小限制；若仍失败，请确认内容是否超出目标分区实际容量"
+                elif self.items.get('fit_base_size', True):
+                    _hint = "按底包大小打包时空间不足：请精简 /system，或勾选「忽略底包镜像大小限制」后重试"
+                elif is_sparse:
+                    _hint = "底包为 sparse 且已关闭按底包大小打包，按文件大小封顶可能不足；请勾选「按照底包镜像大小打包」或「忽略底包镜像大小限制」后重试"
                 raise RuntimeError(f"system_raw.img 创建失败（make_ext4fs 返回码 {ret_code}），产物未生成；{_hint}")
 
             # 修复符号链接（支持 sparse/raw 两种格式）
@@ -2625,6 +2649,17 @@ class portutils:
                     print(f"  - 无需修复", file=self.std)
             except Exception as e:
                 print(f"  - inode bitmap 修复异常：{e}", file=self.std)
+
+            # 修复 make_ext4fs 可能产生的 block bitmap 未标记问题
+            print(f"\n【block bitmap 修复】正在检查并修复 block bitmap...", file=self.std)
+            try:
+                bb_fixed = fix_block_bitmaps(str(self.outdir.joinpath("system_raw.img")), log=self.std)
+                if bb_fixed > 0:
+                    print(f"  - 修复完成，共修复 {bb_fixed} 个未标记块（数据/元数据）", file=self.std)
+                else:
+                    print(f"  - 无需修复", file=self.std)
+            except Exception as e:
+                print(f"  - block bitmap 修复异常：{e}", file=self.std)
 
             # 文件系统一致性自查
             print(f"【一致性自查】正在校验 system_raw.img 文件系统完整性...", file=self.std)
@@ -2837,22 +2872,7 @@ class portutils:
         fit_size = self.__pack_fit_size()
         sys_size = stat(self.sysimg).st_size
         is_sparse, real_size = self._is_sparse_img(self.sysimg)
-        if self.items.get('ignore_sysimg_size_limit', False):
-            # 用户显式勾选"忽略底包镜像大小限制"：不按底包大小封顶，按内容+64MiB预留直接生成
-            # （sparse 底包文件大小≠分区容量，不勾时按文件大小封顶会错误卡死生成）
-            # S1 修复：变砖风险提示无条件输出（raw 底包 sys_size=分区容量，勾选后同样取消安全上限）
-            print(f"  - 警告：已忽略底包镜像大小限制，按内容+64MiB预留直接生成（不按底包大小封顶）；若目标分区装不下，可能产生超分区镜像，刷入可能越界写坏相邻分区导致变砖，刷入前请自行确认分区容量", file=self.std)
-            if is_sparse:
-                real_mb = real_size // (1024 * 1024) if real_size else '?'
-                print(f"  - 警告：底包 system 为 sparse（压缩）格式（文件 {sys_size//(1024*1024)} MiB，真实展开约 {real_mb} MiB），已忽略大小限制直接生成", file=self.std)
-            img_size_bytes = fit_size
-        else:
-            if is_sparse:
-                print(f"  ⚠ 提示：检测到底包 system 为 sparse（压缩）格式（文件 {sys_size} 字节 ≈ {sys_size//1024//1024} MiB，真实展开约 {real_size//1024//1024 if real_size else '?'} MiB），文件大小≠分区容量，按文件大小封顶可能导致镜像生成失败；如需按内容直接生成，请勾选「忽略底包镜像大小限制」", file=self.std)
-            if fit_size > sys_size:
-                over = fit_size - sys_size
-                print(f"  ⚠ 警告：内容预估(含64MiB预留)超底包 {over//(1024*1024)} MiB（预估 {fit_size} 字节 > 底包 {sys_size} 字节），已按底包大小封顶；若实际打包失败，说明 /system 内容装不下，请精简后重试", file=self.std)
-            img_size_bytes = min(fit_size, sys_size)
+        img_size_bytes = self.__calc_system_img_size(fit_size, sys_size, is_sparse, real_size)
         img_size_gb = round(img_size_bytes / (1024**3), 2)
         
         # 结构化日志输出
@@ -2919,6 +2939,17 @@ class portutils:
             except Exception as e:
                 print(f"  - inode bitmap 修复异常：{e}", file=self.std)
 
+            # 修复 make_ext4fs 可能产生的 block bitmap 未标记问题
+            print(f"\n【block bitmap 修复】正在检查并修复 block bitmap...", file=self.std)
+            try:
+                bb_fixed = fix_block_bitmaps(str(self.outdir.joinpath("system.img")), log=self.std)
+                if bb_fixed > 0:
+                    print(f"  - 修复完成，共修复 {bb_fixed} 个未标记块（数据/元数据）", file=self.std)
+                else:
+                    print(f"  - 无需修复", file=self.std)
+            except Exception as e:
+                print(f"  - block bitmap 修复异常：{e}", file=self.std)
+
             # 文件系统一致性自查（组校验和 / 位图 / 目录项类型 / 标记残留）
             print(f"\n【一致性自查】正在校验 system.img 文件系统完整性...", file=self.std)
             try:
@@ -2938,8 +2969,12 @@ class portutils:
                 unlink(str(self.outdir.joinpath("system.img")))
             # M1 修复：sparse 且未勾选时，异常文案指向勾选开关而非"精简"
             _hint = "若因内容超出镜像容量，请精简 /system 后重试"
-            if is_sparse and not self.items.get('ignore_sysimg_size_limit', False):
-                _hint = "底包为 sparse（压缩）格式且未勾选「忽略底包镜像大小限制」（CLI：--ignore-sysimg-size-limit），按文件大小封顶可能不足；请勾选后重试"
+            if self.items.get('ignore_sysimg_size_limit', False):
+                _hint = "已忽略底包大小限制；若仍失败，请确认内容是否超出目标分区实际容量"
+            elif self.items.get('fit_base_size', True):
+                _hint = "按底包大小打包时空间不足：请精简 /system，或勾选「忽略底包镜像大小限制」后重试"
+            elif is_sparse:
+                _hint = "底包为 sparse 且已关闭按底包大小打包，按文件大小封顶可能不足；请勾选「按照底包镜像大小打包」或「忽略底包镜像大小限制」后重试"
             raise RuntimeError(f"system.img 创建失败（make_ext4fs 返回码 {ret_code}），产物未生成；{_hint}")
         
         # 复制boot.img
@@ -2974,6 +3009,38 @@ class portutils:
         except OSError:
             return False, None
 
+    def __calc_system_img_size(self, fit_size: int, sys_size: int, is_sparse: bool, real_size) -> int:
+        """计算 system.img 的 ext4 大小。
+
+        默认按底包 system 分区大小打包：raw 底包取文件大小；sparse 底包取
+        sparse 头展开大小（total_blks*blk_size）。这样 /system 文件系统会铺满
+        分区，避免开机就 90%+ 满。可用 items['fit_base_size']=False 关闭，
+        退回按内容大小封顶；勾选「忽略底包镜像大小限制」时按内容+预留生成。
+        """
+        if self.items.get('ignore_sysimg_size_limit', False):
+            print(f"  - 警告：已忽略底包镜像大小限制，按内容+预留生成（不按底包大小封顶）；若目标分区装不下，可能产生超分区镜像，刷入可能越界写坏相邻分区导致变砖，刷入前请自行确认分区容量", file=self.std)
+            print(f"  - 镜像大小策略：忽略底包限制，按内容+预留（{fit_size} 字节）", file=self.std)
+            return fit_size
+
+        if self.items.get('fit_base_size', True):
+            if is_sparse and not real_size:
+                print("  ⚠ 警告：sparse 底包展开大小解析失败，回退按底包文件大小计算", file=self.std)
+            part_size = int(real_size) if (is_sparse and real_size) else int(sys_size)
+            if part_size <= 0:
+                print("  ⚠ 警告：底包 system 大小无效，回退按内容大小封顶", file=self.std)
+                return min(fit_size, sys_size)
+            if fit_size > part_size:
+                print(f"  ⚠ 警告：内容预估 {fit_size} 字节（含预留）> 底包大小 {part_size} 字节；按底包大小打包可能因空间不足失败，请精简 /system 或勾选「忽略底包镜像大小限制」", file=self.std)
+            print(f"  - 镜像大小策略：按底包大小打包（{part_size} 字节 / {part_size // 4096} 个 4K 块）", file=self.std)
+            return part_size
+
+        if is_sparse:
+            real_mb = real_size // (1024 * 1024) if real_size else '?'
+            print(f"  ⚠ 提示：底包 system 为 sparse（压缩）格式（文件 {sys_size} 字节 ≈ {sys_size//1024//1024} MiB，真实展开约 {real_mb} MiB），已关闭按底包大小打包，按文件大小封顶可能导致镜像生成失败", file=self.std)
+        img_size = min(fit_size, sys_size)
+        print(f"  - 镜像大小策略：按内容大小封顶（{img_size} 字节 / {img_size // 4096} 个 4K 块）", file=self.std)
+        return img_size
+
     def __pack_fit_size(self):
         """计算镜像适配大小：文件总大小 + 预留（比例 + 保底，覆盖 ext4 元数据 + 安全余量）
 
@@ -2981,7 +3048,8 @@ class portutils:
         预留 = max(64 MiB, 内容总大小//32)：make_ext4fs 按镜像大小/16KiB 自动分配 inode 表
         （≈镜像的 1/64，3.25GiB 镜像→~53MB），加位图/组描述符/目录块后 3.2GiB 以上固定 64MiB
         即不足（§181 实测差 0.9MB）；比例预留覆盖 inode 表随镜像增长，64MiB 保底照顾小镜像。
-        上限封顶底包大小由调用处 min(fit_size, sys_size) 保证；但勾选「忽略底包镜像大小限制」时调用处不做封顶。
+        默认「按底包镜像大小打包」时调用处直接取底包分区大小；仅在关闭该项且未勾选
+        「忽略底包镜像大小限制」时，调用处才用 min(fit_size, sys_size) 封顶。
         """
         PACK_EXTRA_RESERVE = 64 * 1024 * 1024  # 保底预留 64 MiB（小镜像）
         total = 0

@@ -60,6 +60,9 @@ class _Fixer:
         self._inode_size = sb.s_inode_size
         self._inodes_per_group = sb.s_inodes_per_group
         self._blocks_per_group = sb.s_blocks_per_group
+        # 1KiB 块镜像的 s_first_data_block 为 1；块位图位 0 对应块 1，
+        # 因此块号转位图索引必须先减去该值（4KiB 块为 0，不受影响）。
+        self._first_data_block = sb.s_first_data_block
         self._desc_size = sb.s_desc_size
         self._gdt_base = (0x400 // self._bs + 1) * self._bs
         self._freed_by_group = {}
@@ -147,15 +150,14 @@ class _Fixer:
     def _free_block(self, disk_block):
         if not disk_block:
             return
-        g = disk_block // self._blocks_per_group
-        bit = disk_block % self._blocks_per_group
+        g, bit = divmod(disk_block - self._first_data_block, self._blocks_per_group)
         bmap_disk = self._v.group_descriptors[g].bg_block_bitmap
         bmap_off = bmap_disk * self._bs + bit // 8
         byte = self._read(bmap_off, 1)[0]
-        if not (byte & (1 << (7 - bit % 8))):
+        if not (byte & (1 << (bit % 8))):
             # 位图显示该块本就空闲——不应被引用，跳过（防误清共享/重复释放）
             return
-        byte &= ~(1 << (7 - bit % 8))
+        byte &= ~(1 << (bit % 8))
         self._write(bmap_off, bytes([byte]))
         self._freed_by_group[g] = self._freed_by_group.get(g, 0) + 1
         self._total_freed += 1
@@ -484,14 +486,14 @@ def verify_image_integrity(img_path, log=None):
 
     def bitmap_bit(bmap_block, bit):
         f.seek(bmap_block * bs + bit // 8)
-        return bool(f.read(1)[0] & (1 << (7 - bit % 8)))
+        return bool(f.read(1)[0] & (1 << (bit % 8)))
 
     def inode_bitmap_bit(inode_idx):
         g, idx = divmod(inode_idx - 1, sb.s_inodes_per_group)
         return bitmap_bit(v.group_descriptors[g].bg_inode_bitmap, idx)
 
     def block_bitmap_bit(block_idx):
-        g, idx = divmod(block_idx, sb.s_blocks_per_group)
+        g, idx = divmod(block_idx - sb.s_first_data_block, sb.s_blocks_per_group)
         return bitmap_bit(v.group_descriptors[g].bg_block_bitmap, idx)
 
     def walk(inode, path):
@@ -526,8 +528,9 @@ def verify_image_integrity(img_path, log=None):
                 head = child.open_read().read(10)
                 if head == MARKER:
                     errors.append('%s: 仍是 !<symlink> 标记文件' % (path + '/' + name))
-            if ftype == InodeType.DIRECTORY:
-                walk(child, path + '/' + name)
+            # 所有类型都要继续检查：原实现只递归目录，导致普通文件的数据块
+            # 从未参与 block bitmap 校验（会漏报文件块未标记的问题）。
+            walk(child, path + '/' + name)
 
     # 1. 组描述符校验和
     gd_ok, gd_bad = verify_gd_checksums(img_path)
@@ -579,8 +582,8 @@ def fix_inode_bitmaps(img_path, log=None):
         bmap = v.group_descriptors[g].bg_inode_bitmap
         f.seek(bmap * bs + idx // 8)
         byte = f.read(1)[0]
-        if not (byte & (1 << (7 - idx % 8))):
-            byte |= (1 << (7 - idx % 8))
+        if not (byte & (1 << (idx % 8))):
+            byte |= (1 << (idx % 8))
             f.seek(bmap * bs + idx // 8)
             f.write(bytes([byte]))
             fixed += 1
@@ -618,6 +621,138 @@ def fix_inode_bitmaps(img_path, log=None):
 
     f.close()
     log('  [inode bitmap 修复] 修复 %d 个未标记 inode' % fixed)
+    return fixed
+
+
+def fix_block_bitmaps(img_path, log=None):
+    """修复 make_ext4fs 可能产生的 block bitmap 未标记问题。
+
+    遍历所有目录项可达 inode 的 extent（含 xattr 块）以及各组元数据块
+    （block bitmap / inode bitmap / inode table），若在 block bitmap 中
+    未标记，则标记之，并更新组描述符 bg_free_blocks_count 与 GDT_CSUM、
+    超级块空闲块计数。返回修复的块数量。
+
+    典型场景：make_ext4fs 创建目录 inode 时成功分配了数据块，却没有在
+    block bitmap 中置位；inode bitmap 修复只能补 inode，数据块仍会报
+    “未在 block bitmap 中标记”。
+    """
+    log = _normalize_log(log)
+    f = open(img_path, 'r+b')
+    v = Volume(f)
+    sb = v.superblock
+    bs = v.block_size
+    max_block = (sb.s_blocks_count_hi << 32) | sb.s_blocks_count_lo
+
+    # 收集所有目录项可达 inode 引用的数据块
+    blocks = set()
+
+    # 先把各组元数据块纳入：block bitmap / inode bitmap / inode table。
+    # make_ext4fs 在部分镜像里只标记 inode table 前段，尾部块会漏标；
+    # 这些块若被误当空闲块分配，会直接破坏 inode table。
+    itable_blocks = (sb.s_inodes_per_group * sb.s_inode_size + bs - 1) // bs
+    for gd in v.group_descriptors:
+        if gd.bg_block_bitmap:
+            blocks.add(gd.bg_block_bitmap)
+        if gd.bg_inode_bitmap:
+            blocks.add(gd.bg_inode_bitmap)
+        if gd.bg_inode_table:
+            for k in range(itable_blocks):
+                blocks.add(gd.bg_inode_table + k)
+
+    def walk(inode):
+        ino = inode.inode
+        for _fb, start, cnt in _inode_extents(f, inode, bs):
+            for k in range(cnt):
+                blocks.add(start + k)
+        # xattr 块也属于 inode 引用，避免漏修
+        acl = ino.i_file_acl_lo | (ino.i_file_acl_hi << 32)
+        if acl:
+            blocks.add(acl)
+        if not inode.is_dir:
+            return
+        for name, ino_n, ftype in inode.open_dir():
+            if name in ('.', '..'):
+                continue
+            walk(v.get_inode(ino_n, ftype))
+
+    walk(v.root)
+
+    # 置位未标记的块
+    fixed = 0
+    for b in sorted(blocks):
+        if b <= 0 or b >= max_block:
+            log('  [block bitmap 修复] 跳过越界块 %d' % b)
+            continue
+        g, idx = divmod(b - sb.s_first_data_block, sb.s_blocks_per_group)
+        bmap = v.group_descriptors[g].bg_block_bitmap
+        off = bmap * bs + idx // 8
+        f.seek(off)
+        byte = f.read(1)[0]
+        if not (byte & (1 << (idx % 8))):
+            byte |= (1 << (idx % 8))
+            f.seek(off)
+            f.write(bytes([byte]))
+            fixed += 1
+
+    # 按位图重算各组空闲块计数。make_ext4fs 对末组可能按整组计数，
+    # 会留下“计数比可寻址位图多 1”的残留；这里一并校正。
+    desc_size = sb.s_desc_size
+    gdt_base = (0x400 // bs + 1) * bs
+    uuid = bytes(sb.s_uuid)
+    has_gdt_csum = bool(sb.s_feature_ro_compat & 0x10)
+    total_free = 0
+    count_changed = 0
+
+    if max_block:
+        for g, gd in enumerate(v.group_descriptors):
+            group_first_block = sb.s_first_data_block + g * sb.s_blocks_per_group
+            valid = min(sb.s_blocks_per_group, max_block - group_first_block)
+            if valid <= 0 or not gd.bg_block_bitmap:
+                continue
+            f.seek(gd.bg_block_bitmap * bs)
+            raw = f.read((valid + 7) // 8)
+            free = 0
+            for i in range(valid):
+                if not (raw[i // 8] & (1 << (i % 8))):
+                    free += 1
+            total_free += free
+
+            if gd.bg_free_blocks_count_lo != free:
+                gd_off = gdt_base + g * desc_size
+                # bg_free_blocks_count_lo at offset 0x0C
+                f.seek(gd_off + 0x0C)
+                f.write(struct.pack('<H', free))
+                if has_gdt_csum:
+                    f.seek(gd_off)
+                    desc = bytearray(f.read(desc_size))
+                    crc = _Fixer._crc16_arc(0xFFFF, uuid)
+                    crc = _Fixer._crc16_arc(crc, struct.pack('<I', g))
+                    crc = _Fixer._crc16_arc(crc, bytes(desc[:0x1E]))
+                    crc = _Fixer._crc16_arc(crc, bytes(desc[0x20:desc_size]))
+                    struct.pack_into('<H', desc, 0x1E, crc)
+                    f.seek(gd_off)
+                    f.write(bytes(desc))
+                count_changed += 1
+
+        # 更新超级块空闲块计数（64 位镜像同步更新 hi）
+        f.seek(0x400 + 0x0C)
+        old_lo = struct.unpack('<I', f.read(4))[0]
+        old_total = old_lo
+        if v.platform64:
+            f.seek(0x400 + 0x158)
+            old_hi = struct.unpack('<I', f.read(4))[0]
+            old_total = old_lo + (old_hi << 32)
+        if old_total != total_free:
+            f.seek(0x400 + 0x0C)
+            f.write(struct.pack('<I', total_free & 0xFFFFFFFF))
+            if v.platform64:
+                f.seek(0x400 + 0x158)
+                f.write(struct.pack('<I', (total_free >> 32) & 0xFFFFFFFF))
+            count_changed += 1
+
+    f.close()
+    log('  [block bitmap 修复] 修复 %d 个未标记块（数据/元数据），校正 %d 个组/超级块计数'
+        % (fixed, count_changed))
     return fixed
 
 

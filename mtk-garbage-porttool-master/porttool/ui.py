@@ -17,14 +17,14 @@ from tkinter import (
     END,
     WORD,
 )
-from tkinter.filedialog import askopenfilename, askdirectory
+from tkinter.filedialog import askopenfilename as _tk_askopenfilename, askdirectory as _tk_askdirectory
 from tkinter import messagebox
 from os import getcwd
 from pathlib import Path
 from multiprocessing.dummy import DummyProcess
 
 # 导入自定义模块（需确保这些模块存在于同级目录）
-from .configs import support_chipset, support_chipset_portstep
+from .configs import global_flags, support_chipset, support_chipset_portstep
 from .utils import portutils, tool_version
 from .update import (
     fetch_update_info,
@@ -35,10 +35,34 @@ from .update import (
     launch_update_installer,
 )
 
+# 原生文件对话框存活计数：日志区的悬停聚焦不能在此期间抢焦点，
+# 否则 Windows 会把主窗口激活到文件对话框前面。
+_native_dialog_depth = 0
+
+def _askopenfilename(parent=None, **kwargs):
+    """统一入口：给原生文件对话框指定父窗口，并标记其存活期。"""
+    global _native_dialog_depth
+    _native_dialog_depth += 1
+    try:
+        return _tk_askopenfilename(parent=parent, **kwargs)
+    finally:
+        _native_dialog_depth -= 1
+
+def _askdirectory(parent=None, **kwargs):
+    """统一入口：给原生目录对话框指定父窗口，并标记其存活期。"""
+    global _native_dialog_depth
+    _native_dialog_depth += 1
+    try:
+        return _tk_askdirectory(parent=parent, **kwargs)
+    finally:
+        _native_dialog_depth -= 1
+
 class FileChooser(Toplevel):
     """文件选择弹窗类：用于选择底包、移植源文件"""
     def __init__(self, parent, pack_type, chipset=None):
         super().__init__(parent)
+        # 绑定到主窗口：避免主窗口被激活后把文件选择弹窗压到后面
+        self.transient(parent.winfo_toplevel())
         self.title("请选择底包的boot, system和要移植的源")
         self.pack_type = pack_type  # 接收输出类型（zip/img）
         # 当前移植方案是否 recovery-only：仅需选择底包Recovery + 移植Recovery 两个镜像
@@ -97,7 +121,7 @@ class FileChooser(Toplevel):
                 3: [("Boot/Recovery 镜像", "*.img *.bin"), ("所有文件", "*.*")],
                 4: [("System 镜像", "*.img *.bin"), ("所有文件", "*.*")],
             }.get(index, [("所有文件", "*.*")])
-            path = askopenfilename(initialdir=getcwd(), filetypes=_ft)
+            path = _askopenfilename(parent=self, initialdir=getcwd(), filetypes=_ft)
             if path:
                 val.set(path)
             self.focus()
@@ -394,7 +418,8 @@ class MyUI(ttk.Labelframe):
         self.target_arch = StringVar(value='arm64')    # magisk架构
         self.magisk_apk = StringVar(value="magisk.apk")# magisk apk路径
         self.clean_base_after = BooleanVar(value=False)  # 完成后清除base缓存目录
-        self._ignore_size_var = BooleanVar(value=False)  # 忽略底包镜像大小限制（默认不勾；勾选后不按底包大小封顶，直接按内容+64MiB生成）
+        self._fit_base_size_var = BooleanVar(value=bool(global_flags.get('fit_base_size', True)))  # 全局开关：按底包镜像大小打包
+        self._ignore_size_var = BooleanVar(value=bool(global_flags.get('ignore_sysimg_size_limit', False)))  # 全局开关：忽略底包镜像大小限制
 
         # ========== 新增：防止重复点击的核心变量 ==========
         self.is_running = False  # 标记是否正在执行移植流程
@@ -455,7 +480,12 @@ class MyUI(ttk.Labelframe):
                 return
 
             # 获取选择的文件路径（传递输出类型和当前方案给FileChooser）
-            files = FileChooser(self, self.pack_type.get(), chipset).get()
+            # 文件选择期间暂停日志区悬停聚焦，避免主窗口被激活后盖住选择框
+            self._file_chooser_active = True
+            try:
+                files = FileChooser(self, self.pack_type.get(), chipset).get()
+            finally:
+                self._file_chooser_active = False
             baseboot, basesys, port_source, source_type = files
             
             # 校验：zip输出时必须用zip源
@@ -551,7 +581,9 @@ class MyUI(ttk.Labelframe):
             newdict = copy.deepcopy(support_chipset_portstep[self.chipset_select.get()])
             for key, tkbool in self.item:
                 newdict[key] = tkbool.get()
-            # 忽略底包镜像大小限制（UI 独立开关，默认不勾）
+            # 按底包镜像大小打包（UI 独立开关，默认勾选）
+            newdict['fit_base_size'] = self._fit_base_size_var.get()
+            # 忽略底包镜像大小限制（UI 独立开关，默认不勾；与上一项同时勾选时此项优先）
             newdict['ignore_sysimg_size_limit'] = self._ignore_size_var.get()
             
             # Magisk相关配置
@@ -618,7 +650,7 @@ class MyUI(ttk.Labelframe):
         return [p for p, v in self.lk_files if v.get()]
 
     def _lk_browse(self):
-        d = askdirectory(title='选择固件目录（GeekFlashTool readback 目录）')
+        d = _askdirectory(parent=self, title='选择固件目录（GeekFlashTool readback 目录）')
         if d:
             self.lk_dir_var.set(d)
             self._lk_detect()
@@ -706,7 +738,8 @@ class MyUI(ttk.Labelframe):
             print(f"打开输出目录失败：{e}", file=self.log)
 
     def _oppo_browse(self):
-        f = askopenfilename(
+        f = _askopenfilename(
+            parent=self,
             title='选择 OPPO 系固件',
             filetypes=[('OPPO 系固件', '*.ofp *.ozip *.ops'), ('所有文件', '*.*')])
         if f:
@@ -779,7 +812,13 @@ class MyUI(ttk.Labelframe):
             actcanvas.yview_scroll(2, 'units')
 
         def __grab_log_focus(_event=None):
-            """指针进入日志区时把焦点交给日志框，保证日志区仍可用触控板/滚轮滚动"""
+            """指针进入日志区时把焦点交给日志框，保证日志区仍可用触控板/滚轮滚动。
+
+            原生文件对话框打开期间必须让路：Windows 下 focus_set 会激活主窗口，
+            把文件对话框压到后面。
+            """
+            if _native_dialog_depth or getattr(self, '_file_chooser_active', False):
+                return
             try:
                 cur = self.focus_get()
                 if isinstance(cur, ttk.Entry):
@@ -796,18 +835,6 @@ class MyUI(ttk.Labelframe):
             for child in widget.winfo_children():
                 __bind_wheel(child)
 
-        def __grab_wheel_focus(event=None):
-            """把焦点交给指针下的控件本身（复选框/画布）：Windows 对触控板滚动按焦点窗口投递，
-            焦点在日志 Text 时条目区永远收不到；正在输入框里打字时不抢。"""
-            try:
-                cur = self.focus_get()
-                if isinstance(cur, ttk.Entry):
-                    return
-                w = getattr(event, 'widget', None) or actcanvas
-                w.focus_force()
-            except Exception:
-                pass
-        
         def __scroll_func(event=None):
             """更新滚动区域：内容不足视口高度时锁到视口高度，避免滚轮把内容拉上去露白"""
             actcanvas.configure(width=300, height=180)
@@ -875,6 +902,18 @@ class MyUI(ttk.Labelframe):
                 _h = max(22, _b[3] - _y + 4) if _b else 22
                 actcanvas.tag_bind(_tag, "<Button-1>", lambda e, i=_i: __toggle_item(i))
                 _y += _h
+            _tag = "it_fit_base"
+            actcanvas.create_rectangle(8, _y + 3, 22, _y + 17, outline="#7a7a7a", width=1,
+                                       tags=("items", _tag))
+            if self._fit_base_size_var.get():
+                actcanvas.create_text(15, _y + 10, text="✔",
+                                      font=("Microsoft YaHei UI", 8), fill="#1a1a1a",
+                                      tags=("items", _tag))
+            actcanvas.create_text(30, _y + 10, text="按照底包镜像大小打包", anchor='w',
+                                  width=258, font=("Microsoft YaHei UI", 9), fill="#000",
+                                  tags=("items", _tag))
+            actcanvas.tag_bind(_tag, "<Button-1>", lambda e: __toggle_fit_base())
+            _y += 26
             _tag = "it_ignore"
             actcanvas.create_rectangle(8, _y + 3, 22, _y + 17, outline="#7a7a7a", width=1,
                                        tags=("items", _tag))
@@ -894,6 +933,10 @@ class MyUI(ttk.Labelframe):
             _v = self.item[_i][1]
             _v.set(not _v.get())
             __sync_select_all()
+
+        def __toggle_fit_base():
+            self._fit_base_size_var.set(not self._fit_base_size_var.get())
+            __render_items()
 
         def __toggle_ignore():
             self._ignore_size_var.set(not self._ignore_size_var.get())
@@ -940,6 +983,7 @@ class MyUI(ttk.Labelframe):
             'replace_mddb': 'mddb 传感器坐标',
             'replace_mddb_ext': 'mddb 传感器坐标·扩展（vendor 分区）',
             'replace_mtk-kpd': '按键布局 mtk-kpd',
+            'fix_volume_key': '音量键修复（Generic.kl key2/key4）',
             'replace_power': '电源 HAL',
             'replace_ril': '基带 RIL',
             'replace_ril_ext': '基带 RIL·扩展（vendor 部分）',
@@ -1026,9 +1070,10 @@ class MyUI(ttk.Labelframe):
                 return
 
             # 创建移植条目复选框
-            # M2 修复：每次切换方案/重建条目时重置忽略开关为默认不勾，
-            # 避免勾选状态跨方案继承（raw 底包下勾选会取消安全上限导致无提示变砖）
-            self._ignore_size_var.set(False)
+            # M2 修复：每次切换方案/重建条目时重置大小策略开关为默认值，
+            # 避免勾选状态跨方案继承（raw 底包下忽略限制会取消安全上限导致无提示变砖）
+            self._fit_base_size_var.set(bool(global_flags.get('fit_base_size', True)))
+            self._ignore_size_var.set(bool(global_flags.get('ignore_sysimg_size_limit', False)))
             for index, item_key in enumerate(item_dict):
                 self.item.append([item_key, BooleanVar(value=item_dict[item_key])])
                 self.itembox.append(
@@ -1040,7 +1085,14 @@ class MyUI(ttk.Labelframe):
                     )
                 )
 
-            # 移植条目最顶部：忽略底包镜像大小限制（默认不勾；勾选后不按底包大小封顶，直接按内容+64MiB生成）
+            # 移植条目最顶部：按照底包镜像大小打包（默认勾选；让 system 文件系统铺满底包 system 分区）
+            ttk.Checkbutton(
+                self.actcvframe,
+                text='按照底包镜像大小打包',
+                variable=self._fit_base_size_var,
+            ).pack(side='top', fill='x', padx=5)
+
+            # 其下：忽略底包镜像大小限制（默认不勾；勾选后不按底包大小封顶，直接按内容+64MiB生成）
             ttk.Checkbutton(
                 self.actcvframe,
                 text='忽略底包镜像大小限制',
@@ -1218,8 +1270,8 @@ class MyUI(ttk.Labelframe):
             *["arm64", "arm", "x86", "x86_64"]
         )
         self.magiskapkentry = ttk.Entry(self._extra, textvariable=self.magisk_apk)
-        self.magiskapkentry.bind("<Double-Button-1>", lambda x:self.magisk_apk.set(askopenfilename(filetypes=[("Android APK", "*.apk"), ("All files", "*.*")])))
-        self.magiskapkbtn = ttk.Button(self._extra, text="选择", width=6, command=lambda: self.magisk_apk.set(askopenfilename(filetypes=[("Android APK", "*.apk"), ("All files", "*.*")])))
+        self.magiskapkentry.bind("<Double-Button-1>", lambda x:self.magisk_apk.set(_askopenfilename(parent=self, filetypes=[("Android APK", "*.apk"), ("All files", "*.*")])))
+        self.magiskapkbtn = ttk.Button(self._extra, text="选择", width=6, command=lambda: self.magisk_apk.set(_askopenfilename(parent=self, filetypes=[("Android APK", "*.apk"), ("All files", "*.*")])))
 
         # Magisk修补复选框（控制架构/APK输入框显示）
         self.buttonmagisk = ttk.Checkbutton(
