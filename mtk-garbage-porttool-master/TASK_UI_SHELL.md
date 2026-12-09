@@ -37,8 +37,8 @@
 
 | 命令 | 输出 | 用途 |
 |---|---|---|
-| `python porttool_cli.py --version` | 版本号（如 `1.3.7.032`） | 版本展示 / 更新比较 |
-| `python porttool_cli.py --chipsets` | 每行一个方案名 | 壳动态构建"芯片类型"下拉框 |
+| `python porttool_cli.py --version` | 版本号（如 `1.3.7.033`） | 版本展示 / 更新比较 |
+| `python porttool_cli.py --chipsets` | 每行一个方案名（首行为默认方案，壳应保持顺序） | 壳动态构建"芯片类型"下拉框 |
 | `python porttool_cli.py --items --chipset "<方案名>"` | 每行 `条目键=值`（true/false） | 壳动态构建"移植条目"勾选列表 |
 
 `--items` 输出的是该方案 `flags` 的**默认值**；壳勾选后通过 `port --item/--no-item` 回传。

@@ -66,7 +66,7 @@ def is_sparse_image(target):
 
 
 class Extractor(object):
-    def __init__(self):
+    def __init__(self, progress_cb=None):
         self.FileName = ""
         self.BASE_DIR = ""
         self.OUTPUT_IMAGE_FILE = ""
@@ -76,6 +76,17 @@ class Extractor(object):
         self.context = []
         self.fsconfig = []
         self.warnings = []   # 记录解包过程中跳过/异常的目录，供上层展示
+        self.progress_cb = progress_cb
+
+    def _report_progress(self, path, done, total):
+        """向上层报告单文件解包进度；回调异常不能影响解包本身。"""
+        cb = self.progress_cb
+        if cb is None:
+            return
+        try:
+            cb(path, done, total)
+        except Exception:
+            pass
 
     def __remove(self, path):
         if os.path.isfile(path):
@@ -258,6 +269,10 @@ class Extractor(object):
                 elif entry_inode.is_file:
                     src = entry_inode.open_read()
                     wdone = None
+                    total_size = int(getattr(entry_inode.inode, 'i_size', 0) or 0)
+                    written = 0
+                    last_report = 0
+                    self._report_progress(entry_inode_path, 0, total_size)
                     if os.name == 'nt':
                         if entry_name.endswith('/'):
                             entry_name = entry_name[:-1]
@@ -270,6 +285,10 @@ class Extractor(object):
                                 if not chunk:
                                     break
                                 out.write(chunk)
+                                written += len(chunk)
+                                if written - last_report >= 8 * 1024 * 1024:
+                                    self._report_progress(entry_inode_path, written, total_size)
+                                    last_report = written
                     if os.name == 'posix':
                         file_target = self.EXTRACT_DIR + entry_inode_path.replace(' ','_').replace('"','')
                         if not os.path.isdir(os.path.dirname(file_target)):
@@ -280,11 +299,16 @@ class Extractor(object):
                                 if not chunk:
                                     break
                                 out.write(chunk)
+                                written += len(chunk)
+                                if written - last_report >= 8 * 1024 * 1024:
+                                    self._report_progress(entry_inode_path, written, total_size)
+                                    last_report = written
                         os.chmod(file_target, int(mode, 8))
                         try:
                             os.chown(file_target, uid, gid)
                         except (PermissionError, OSError):
                             pass
+                    self._report_progress(entry_inode_path, written, total_size)
                     if cap == '' and con == '':
                         tmppath=self.DIR + entry_inode_path
                         if (tmppath).find(' ',1,len(tmppath))>0:
@@ -666,7 +690,9 @@ class Extractor(object):
             return 'simg'
         return 'img'
 
-    def main(self, target, output_dir, config_dir=None):
+    def main(self, target, output_dir, config_dir=None, progress_cb=None):
+        if progress_cb is not None:
+            self.progress_cb = progress_cb
         self.BASE_DIR = (os.path.realpath(os.path.dirname(target)) + os.sep)
         self.BASE_MYDIR = output_dir + os.sep
         self.EXTRACT_DIR = os.path.realpath(os.path.dirname(output_dir)) + os.sep + self.__file_name(os.path.basename(output_dir)) #output_dir

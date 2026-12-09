@@ -335,7 +335,7 @@ def _print_rows(std, title, rows):
         print(f"{prefix}{k}：{v}", file=std)
 
 
-tool_author = 'affggh'; tool_version = '1.3.7.032'
+tool_author = 'affggh'; tool_version = '1.3.7.033'
 
 class proputil:
     def __init__(self, propfile: str):
@@ -1975,9 +1975,44 @@ class portutils:
                 print(f"【清理缓存】删除旧的base/system目录", file=self.std)
                 _rmtree("base/system")
 
+        # 解包进度：小文件只做聚合统计，大文件按 1 秒 / 8 MB 回报。
+        # 底包有近 2000 个小文件，逐文件打印会制造 2000+ 行日志，
+        # 在 MIO 的富文本日志框里反而拖慢移植。
+        _progress_state = {"current": None, "files": 0, "last_emit": 0.0}
+
+        def _unpack_progress(path, done, total):
+            nonlocal _progress_state
+            now = time.monotonic()
+            total = int(total or 0)
+            done = int(done or 0)
+            big = total >= 8 * 1024 * 1024
+
+            if done <= 0:
+                if _progress_state["current"] != path:
+                    _progress_state["current"] = path
+                    _progress_state["files"] += 1
+                    if big:
+                        print(f"  - 解包 {path}  0.0/{total / 1048576:.1f} MB",
+                              file=self.std)
+                        _progress_state["last_emit"] = now
+                return
+
+            if big:
+                if done >= total or now - _progress_state["last_emit"] >= 1.0:
+                    print(f"  - 解包 {path}  {done / 1048576:.1f}/{total / 1048576:.1f} MB",
+                          file=self.std)
+                    _progress_state["last_emit"] = now
+                return
+
+            # 小文件：每 200 个或每 5 秒汇总一次，保留“仍在推进”的可见性。
+            if _progress_state["files"] % 200 == 0 or now - _progress_state["last_emit"] >= 5.0:
+                print(f"  - 已解包 {_progress_state['files']} 个文件（当前 {path}）",
+                      file=self.std)
+                _progress_state["last_emit"] = now
+
         if unpack_flag:
             print(f"【解包system.img】正在解包底包system.img到 base/system...", file=self.std)
-            _extractor = Extractor()
+            _extractor = Extractor(progress_cb=_unpack_progress)
             _extractor.main(self.sysimg, "base/system")
             for _w in _extractor.warnings:
                 print(f"  - {_w}", file=self.std)
@@ -2001,7 +2036,7 @@ class portutils:
         
         if Path("tmp/rom/system.img").exists():
             print(f"【解包system.img】正在解包移植源system.img到 tmp/rom/system...", file=self.std)
-            Extractor().main("tmp/rom/system.img", "tmp/rom/system", "tmp/rom")
+            Extractor(progress_cb=_unpack_progress).main("tmp/rom/system.img", "tmp/rom/system", "tmp/rom")
             print(f"【解包完成】移植源system.img解包完毕", file=self.std)
 
         # 自动读取并打印底包/移植源 system 信息

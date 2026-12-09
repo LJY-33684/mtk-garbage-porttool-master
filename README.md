@@ -1,6 +1,6 @@
 # MTK低端机ROM移植工具 / MTK Low-End Device ROM Porting Tool
 
-> 当前版本 / Current version：**1.3.7.032**
+> 当前版本 / Current version：**1.3.7.033**
 
 > **仓库地址 / Repository：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -122,8 +122,8 @@ This is a ROM porting assistance tool specifically designed for MTK low-end chip
 
 | 方案 / Preset | 说明 / Description |
 |---|---|
+| `mt6572/mt6582/mt6592 kernel-3.4.67` | 经典老平台（Android 4.x~7.x 入门机；通用性更高，实测兼容 3.10.35 内核） |
 | `mt6572/mt6582/mt6592 kernel-3.4.5 (Android 4.x-7.x)` | 3.4.5 无 SELinux 一代（MT6572/82/92，内核 Binder 补丁 + cmdline disabled + 模块顺序/fstab 对齐） |
-| `mt6572/mt6582/mt6592 kernel-3.4.67` | 经典老平台（Android 4.x~7.x 入门机） |
 | `G79 (mt6735/mt6735m/mt6737) kernel-3.18.19` | 常见入门机方案（含巴枪/扫码设备） |
 | `mt6580/mt8321 (通用, Android 5.1-7.1.2)` | 通用入门平台 |
 | `mt8163/mt8127/mt8167 (平板, Android 5.1-7.1.2)` | 学习平板方案 |
@@ -375,6 +375,10 @@ This tool is intended only for technical learning and exchange regarding ROM por
 <a name="recent-updates"></a>
 ## 近期更新 / Recent Updates
 
+- **1.3.7.033**（默认方案顺序调整 / default preset order）
+  - **调整 / Change**：GUI「芯片类型」默认项由 `mt6572/mt6582/mt6592 kernel-3.4.5 (Android 4.x-7.x)` 改为 `mt6572/mt6582/mt6592 kernel-3.4.67`；两方案在 `configs.py` 与 `configs.json` 中互换位置，CLI `--chipset` 名称与各方案内容均不变
+  - **原因 / Reason**：3.4.67 方案通用性更高，实测兼容 3.10.35 内核；3.4.5 方案保留给无 SELinux 一代，避免新用户默认落入特化流程
+  - **版本号 / Versioning**：032 + 1 个修补模块（默认方案顺序）→ `1.3.7.033`
 - **1.3.7.032**（自更新备份完整性标记 / self-update backup completeness marker）
   - **问题 / Fix**：更新替换脚本原先只检查 `<工具目录>.backup/main.py` 是否存在；若备份复制在写完 `main.py` 后中途失败、文件被安全软件清理，仍可能把半截备份当成完整备份。`update.py` 现在只在 `shutil.copytree` 完整返回后写入同级 `<backup>.complete` 标记（内容 `mtk-porttool-backup-v1`），Windows `.bat` 与 Linux `.sh` 替换脚本先检查标记、再检查 `main.py`；复制失败不会留下标记，脚本拒绝覆盖
   - **标记位置 / Marker placement**：标记放在备份目录旁边而不是目录内部，回滚时不会被复制回程序目录，也不会把上一次的旧标记误当成新备份完成的证据；每次备份前会先删除旧标记
