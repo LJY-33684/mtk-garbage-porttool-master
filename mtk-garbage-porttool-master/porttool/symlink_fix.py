@@ -29,6 +29,7 @@ from .ext4 import (
     ext4_extent_idx,
     ext4_extent_header,
 )
+from .logtag import tagline
 
 MARKER = b'!<symlink>'
 S_IFLNK = 0xA000
@@ -289,7 +290,7 @@ class _Fixer:
                 if self._convert(path, child, ftype_disk_off):
                     converted += 1
             except Exception as e:
-                self.log('  [警告] 转换失败 %s: %s' % (path, e))
+                self.log(tagline('warn', '  [警告] 转换失败 %s: %s' % (path, e)))
         # 回写空闲块统计
         for g, n in self._freed_by_group.items():
             gd_off = self._gdt_base + g * self._desc_size
@@ -540,10 +541,11 @@ def verify_image_integrity(img_path, log=None):
     walk(v.root, '')
     f.close()
 
-    log('  [一致性自查] 检查 inode %d 个, 数据块 %d 个, 错误 %d 个' % (
-        len(checked_inodes), len(checked_blocks), len(errors)))
+    log(tagline('error' if errors else None,
+                '  [一致性自查] 检查 inode %d 个, 数据块 %d 个, 错误 %d 个' % (
+                    len(checked_inodes), len(checked_blocks), len(errors))))
     for e in errors[:20]:
-        log('    !! ' + e)
+        log(tagline('error', '    !! ' + e))
     return (len(errors) == 0), errors
 
 
@@ -681,7 +683,7 @@ def fix_block_bitmaps(img_path, log=None):
     fixed = 0
     for b in sorted(blocks):
         if b <= 0 or b >= max_block:
-            log('  [block bitmap 修复] 跳过越界块 %d' % b)
+            log(tagline('warn', '  [block bitmap 修复] 跳过越界块 %d' % b))
             continue
         g, idx = divmod(b - sb.s_first_data_block, sb.s_blocks_per_group)
         bmap = v.group_descriptors[g].bg_block_bitmap

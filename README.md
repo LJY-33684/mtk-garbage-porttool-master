@@ -1,6 +1,6 @@
 # MTK低端机ROM移植工具 / MTK Low-End Device ROM Porting Tool
 
-> 当前版本 / Current version：**1.3.7.033**
+> 当前版本 / Current version：**1.3.7.045**
 
 > **仓库地址 / Repository：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -375,6 +375,28 @@ This tool is intended only for technical learning and exchange regarding ROM por
 <a name="recent-updates"></a>
 ## 近期更新 / Recent Updates
 
+- **1.3.7.045**（裸 print 空行回归修复 / bare-print blank line regression fix）
+  - **问题 / Problem**：#36 修复后，两处不带参数的 `print(file=...)`（`ui.py:840`【OPPO解密】分隔、`utils.py:3150`【开始移植】分隔）不再生效——裸 `print` 只写一个换行，与带文字 `print` 收尾时写的换行在 `write` 层面完全一样，被「行结束符丢弃」逻辑误杀，分段标题前少一个空行
+  - **方案 / Approach**：按「意图写在来源处、接收端不做猜测」处理，把两处改成 `print('', file=...)`；`LogLabel` 逻辑一行不动，#36 已验证的行为保持不变。`porttool_cli.py:227/264` 的裸 `print` 走 `TeeLog`（`write` 没有 `end` 参数），不受影响，未改
+  - **实证 / Validation**：#36/#38 回归 14/14（新增「GUI 侧无裸 print」AST 扫描与「两处已改为 `print('')`」两项）；逻辑回归 31/31；真实 Tk 冒烟 18/18；`porttool_cli.py --version` 输出 `1.3.7.045`
+  - **版本号 / Versioning**：043 + 2 个修补模块（`ui.py` / `utils.py`）→ `1.3.7.045`
+- **1.3.7.043**（日志框空行修复 + 发行包压缩率回退修复 / log blank-line fix & zip compression regression fix）
+  - **问题 / Problem**：① `print()` 会分两次 `write`（正文一次、行结束符一次），而 `LogLabel.write` 每次都无条件补 `end='\n'`，行结束符被补成两个换行，「全部」视图每条日志后多出空行；`symlink_fix.py` / `utils.py` 里自带 `\n` 的 `write(x + '\n')` 同样被多补一个。② 刷新发行 zip 时把未改动条目也重新压缩，042 包比 040 包大 723,616 字节（`openssl` / `brotli` / `cygwin1.dll` / `libeay32.dll` 等 88 个条目变大）
+  - **方案 / Approach**：① 队列改为存 `(正文, end)` 二元组，由主线程按入队顺序统一处理——正文自带换行时不再补 `end`；正文恰为 `\n` 且上一块已以换行结尾时判定为 `print` 的行结束符并丢弃。故意打印的空行（`print('')`）仍保留一条，`print('\n…')` 的前置空行与多行 traceback 结构不变，过滤视图不受影响。② 刷新脚本改为未改动条目原样复制已压缩数据（优先取 CRC 相同的旧包压缩数据），只重新压缩改动的文件（zlib level 9）
+  - **实证 / Validation**：逻辑回归 31/31；真实 Tk 冒烟 18/18；#36 空行回归 11/11；发行 zip 160 条 / 28,427,006 字节（比 042 小 724,373 字节，比 040 还小 757 字节），157 条沿用 040 压缩数据、1 条沿用当前包、2 条重压（`ui.py` / `utils.py`）；逐条校验 CRC / 原始大小 / 压缩方式 / 时间戳 / 内部与外部属性 / `create_system`，WSL 真实解压 `unzip -t` 无错误，权限 146×644 + 14×755
+  - **版本号 / Versioning**：042 + 1 个修补模块（`ui.py`）→ `1.3.7.043`
+- **1.3.7.042**（警告/错误续行补标记 / follow-up lines of warnings & errors tagged）
+  - **问题 / Problem**：多行提示只有首行打了类别标记，续行未打标，导致勾「只看警告 / 只看错误」时提示被截断。典型如 `utils.py` 的「架构不匹配」严重警告：首行已标 `warn`，后续「会导致内核与用户态 ABI 不匹配，开机卡在第一屏」「请确认同为 32 位或 64 位后再移植」两行未打标，过滤视图里只能看到第一行
+  - **方案 / Approach**：仍按「只在来源处打标记」处理，不在接收端做续行归并（避免把进度行误收进警告视图）。对 894/895 等 22 处续行补 `tagline('warn', ...)`；另有两处镜像大小策略行改条件标记——`tagline('warn' if fit_size > part_size else None, ...)` 与 `tagline('warn' if is_sparse else None, ...)`，保证只在对应警告成立时才进警告视图，正常路径下仍只在「全部」显示
+  - **打标范围 / Tagged sites**：来源处由 254 处增至 278 处（`utils.py` 136→156 / `LKPatch.py` 33→37；其余模块不变）。新增覆盖：架构不匹配续行、SELinux init 降级回退、音频无跨版本保护续行、Treble/VNDK 续行、跨大版本严重警告整块（HAL/图形栈/hwcomposer/稳定 HAL/固件）、图形栈与 hwcomposer 保留说明、cnfix 内置模板回退续行、`ro.` 属性只写一次提示、镜像大小策略行、LK 未检出镜像的查找范围、LK 扫描出的警告文本段、LK 已拦截镜像清单
+  - **实证 / Validation**：逻辑回归 31/31；真实 Tk 冒烟 18/18；AST 复扫确认 warn/error 块内剩余未打标行均为正常路径的进度行或 else 分支（如「警告文本: 无（可能已清空）」），无漏标续行；`porttool_cli.py --version` 输出 `1.3.7.042`
+  - **版本号 / Versioning**：040 + 2 个修补模块（`utils.py` / `LKPatch.py`）→ `1.3.7.042`
+- **1.3.7.040**（日志过滤改为来源标记 / log filter switched to source-side tags）
+  - **问题 / Problem**：日志框「只看设备属性 / 只看警告 / 只看错误」原先靠关键词与前缀猜测。`print(x, file=log)` 会分两次 `write`（正文 + 换行），空行把属性区块状态机重置，勾「只看设备属性」后 `├─` 属性行全部丢失；同时 `（非错误）`、`错误 0 个`、`黑屏/壁纸异常`、`仅补缺失`、`缺失的权限配置` 这类普通说明被误判为错误
+  - **方案 / Approach**：新增 `porttool/logtag.py`，类别只由来源处的隐藏标记决定——`tagline(kind, text)` 用私用区字符（`\ue000`+类别+`\ue001`）包裹 `prop` / `warn` / `error`，接收端 `LogLabel` 解析标记后入库并剥离文本，整块多行（如 traceback）继承同一类别；识别不到标记的行只在「全部」视图显示，不进任何过滤视图。CLI 侧 `TeeLog` 写 stdout 与日志文件前剥离标记，命令行输出保持不变
+  - **打标范围 / Tagged sites**：来源处共 254 处（`utils.py` 136 / `oppo_decrypt.py` 42 / `LKPatch.py` 33 / `ui.py` 24 / `boot_patch.py` 15 / `symlink_fix.py` 4），另有条件标记：LK 校验汇总与大小/内核参数/警告残留/头部、`【流程结束】LK去警告`、镜像一致性自查汇总、LK `apply()` 按日志级别
+  - **实证 / Validation**：逻辑回归 31/31（含「带错误/警告前缀的写入点无漏标」与「标记未写到 stderr/stdout」两项扫描）；真实 Tk 冒烟 18/18（Python 3.15.2）；发行 zip 解包自检通过，`porttool_cli.py --version` 输出 `1.3.7.040`
+  - **版本号 / Versioning**：033 + 7 个修补模块（`ui.py` / `utils.py` / `boot_patch.py` / `LKPatch.py` / `oppo_decrypt.py` / `symlink_fix.py` / `porttool_cli.py`；新增模块 `logtag.py` 不计入）→ `1.3.7.040`
 - **1.3.7.033**（默认方案顺序调整 / default preset order）
   - **调整 / Change**：GUI「芯片类型」默认项由 `mt6572/mt6582/mt6592 kernel-3.4.5 (Android 4.x-7.x)` 改为 `mt6572/mt6582/mt6592 kernel-3.4.67`；两方案在 `configs.py` 与 `configs.json` 中互换位置，CLI `--chipset` 名称与各方案内容均不变
   - **原因 / Reason**：3.4.67 方案通用性更高，实测兼容 3.10.35 内核；3.4.5 方案保留给无 SELinux 一代，避免新用户默认落入特化流程

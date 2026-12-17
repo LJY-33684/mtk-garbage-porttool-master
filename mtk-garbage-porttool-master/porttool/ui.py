@@ -9,6 +9,7 @@ from tkinter import (
     Toplevel,
     scrolledtext,
     StringVar,
+    IntVar,
     BooleanVar,
     Canvas,
     Text,
@@ -25,6 +26,7 @@ from multiprocessing.dummy import DummyProcess
 
 # 导入自定义模块（需确保这些模块存在于同级目录）
 from .configs import global_flags, support_chipset, support_chipset_portstep
+from .logtag import split_tag, tagline
 from .utils import portutils, tool_version
 from .update import (
     fetch_update_info,
@@ -326,36 +328,97 @@ class FileChooser(Toplevel):
             else:
                 return [self.baseboot.get(), self.basesys.get(), (self.portboot.get(), self.portsys.get()), 'img']
 
+# 日志过滤复选框取值 -> LogLabel 过滤类别（三个复选框共用一个 IntVar，天然互斥；0=显示全部）
+_LOG_FILTER_MAP = {1: 'prop', 2: 'warn', 3: 'error'}
+
 class LogLabel(scrolledtext.ScrolledText):
-    """带滚动条的日志显示组件（线程安全：任意线程 print 只入队，主线程批量写入）"""
+    """带滚动条的日志显示组件（线程安全：任意线程 print 只入队，主线程批量写入）
+
+    支持按类别过滤：全部 / 只看设备属性 / 只看警告 / 只看错误。
+    类别完全由来源处的隐藏标记决定（见 porttool/logtag.py），接收端不做任何关键词猜测：
+    没有标记的行只在「全部」视图显示，不进任何过滤视图。
+    完整历史保存在 _records，切换过滤时按历史重绘，已输出的日志同样受过滤影响。
+    """
+
     def __init__(self, parent):
         super().__init__(parent)
         self._log_q = queue.Queue()
+        self._records = []            # 完整历史：[(文本, 类别, 是否自带换行)]
+        self._filter = None           # None=全部；'prop'/'warn'/'error'
+        self._last_ended_nl = False   # 上一块是否已以换行结尾（用于丢弃 print 的行结束符）
         # 主线程轮询队列（Python 3.15 起子线程直接调任何 tkinter API 都会抛 RuntimeError）
         self.after(100, self._log_pump)
 
     def write(self, *vars, end='\n'):
-        """自定义写入日志方法（任意线程可调，写入交给主线程 pump）"""
-        self._log_q.put(''.join(vars) + end)
+        """自定义写入日志方法（任意线程可调，写入交给主线程 pump）
+
+        队列里存 (正文, end) 二元组，由主线程按入队顺序统一处理。
+        print() 会分两次调用 write（正文一次、行结束符一次），若在这里就把 end 拼上，
+        行结束符会被补成两个换行，「全部」视图每条日志后就多出空行。
+        """
+        self._log_q.put((''.join(vars), end))
+
+    def _split_records(self, chunk):
+        """把一次 write 的文本拆成 [(文本, 类别, 是否自带换行)]，保留原始换行结构。
+
+        chunk 开头的类别标记对整块所有行生效（多行输出如 traceback 整体归类）；
+        标记在入库前剥离，用户永远看不到。空行不归类。
+        """
+        kind, clean = split_tag(chunk)
+        out = []
+        parts = clean.split('\n')
+        for i, part in enumerate(parts):
+            nl = i < len(parts) - 1
+            if not part and not nl:
+                continue  # chunk 以 \n 结尾时切出的末尾空片段
+            out.append((part, kind if part.strip() else None, nl))
+        return out
 
     def _log_pump(self):
         """主线程：批量把队列中的日志写入 Text"""
         try:
             while True:
-                line = self._log_q.get_nowait()
-                self.insert('end', line)
-                self.see('end')  # 自动滚动到末尾
+                text, end = self._log_q.get_nowait()
+                if text == '\n' and self._last_ended_nl:
+                    continue  # print 的行结束符：上一块已以换行结尾，丢弃，避免多出空行
+                # 正文自带换行时不再补 end（print 的行结束符、symlink_fix/utils 的 write(x+'\n')）
+                chunk = text if text.endswith('\n') else text + end
+                self._last_ended_nl = chunk.endswith('\n')
+                shown = []
+                for rec in self._split_records(chunk):
+                    self._records.append(rec)
+                    if self._filter is None or rec[1] == self._filter:
+                        shown.append(rec[0] + ('\n' if rec[2] else ''))
+                if shown:
+                    self.insert('end', ''.join(shown))
+                    self.see('end')  # 自动滚动到末尾
         except queue.Empty:
             pass
         self.after(100, self._log_pump)
 
+    def set_filter(self, name):
+        """切换显示过滤（None/'prop'/'warn'/'error'），并按完整历史重绘。"""
+        self._filter = name
+        self._rerender()
+
+    def _rerender(self):
+        """按当前过滤条件重绘全部历史日志。"""
+        self.delete('1.0', 'end')
+        buf = [t + ('\n' if nl else '') for t, cat, nl in self._records
+               if self._filter is None or cat == self._filter]
+        if buf:
+            self.insert('end', ''.join(buf))
+        self.see('end')
+
     def clear(self):
-        """清空日志：先丢弃队列中尚未写入的行，再清空 Text。"""
+        """清空日志：先丢弃队列中尚未写入的行，再清空 Text 与历史。"""
         try:
             while True:
                 self._log_q.get_nowait()
         except queue.Empty:
             pass
+        self._records.clear()
+        self._last_ended_nl = False
         self.delete('1.0', 'end')
 
     def flush(self):
@@ -455,7 +518,7 @@ class MyUI(ttk.Labelframe):
         
         # 2. 检查移植条目是否为空
         if len(self.item) == 0:
-            print("Error: 移植条目为0，请先加载移植条目！", file=self.log)
+            print(tagline('error', "Error: 移植条目为0，请先加载移植条目！"), file=self.log)
             return
         
         # 3. 标记为运行中，并禁用按钮（核心：防止重复点击）
@@ -474,7 +537,7 @@ class MyUI(ttk.Labelframe):
             )
             # 校验：Recovery 模式仅支持 img 镜像输出（zip 输出无意义）
             if is_recovery and self.pack_type.get() == 'zip':
-                print("错误：仅移植Recovery模式仅支持 img 镜像输出，请将输出类型切换为 img！", file=self.log)
+                print(tagline('error', "错误：仅移植Recovery模式仅支持 img 镜像输出，请将输出类型切换为 img！"), file=self.log)
                 self.is_running = False
                 self.port_button.config(state='normal')
                 return
@@ -490,7 +553,7 @@ class MyUI(ttk.Labelframe):
             
             # 校验：zip输出时必须用zip源
             if self.pack_type.get() == 'zip' and source_type != 'zip':
-                print("错误：输出zip卡刷包时仅支持zip格式的移植源！", file=self.log)
+                print(tagline('error', "错误：输出zip卡刷包时仅支持zip格式的移植源！"), file=self.log)
                 # 重置状态+启用按钮
                 self.is_running = False
                 self.port_button.config(state='normal')
@@ -500,26 +563,26 @@ class MyUI(ttk.Labelframe):
             if is_recovery:
                 # Recovery 模式：只校验底包Recovery + 移植Recovery，不需要 system
                 if not (baseboot != '' and Path(baseboot).exists()):
-                    print("底包Recovery镜像未选择或不存在", file=self.log)
+                    print(tagline('error', "底包Recovery镜像未选择或不存在"), file=self.log)
                     self.is_running = False
                     self.port_button.config(state='normal')
                     return
                 if not (port_source != '' and Path(port_source).exists()):
-                    print("移植Recovery镜像未选择或不存在", file=self.log)
+                    print(tagline('error', "移植Recovery镜像未选择或不存在"), file=self.log)
                     self.is_running = False
                     self.port_button.config(state='normal')
                     return
             elif is_kernel_only:
                 # kernel-only：只需底包boot，不需要底包system
                 if not (baseboot != '' and Path(baseboot).exists()):
-                    print("底包boot镜像未选择或不存在", file=self.log)
+                    print(tagline('error', "底包boot镜像未选择或不存在"), file=self.log)
                     self.is_running = False
                     self.port_button.config(state='normal')
                     return
             else:
                 for file_path in [baseboot, basesys]:
                     if not Path(file_path).exists() or file_path == '':
-                        print(f"文件{file_path}未选择或不存在", file=self.log)
+                        print(tagline('error', f"文件{file_path}未选择或不存在"), file=self.log)
                         # 重置状态+启用按钮
                         self.is_running = False
                         self.port_button.config(state='normal')
@@ -531,7 +594,7 @@ class MyUI(ttk.Labelframe):
             elif is_kernel_only:
                 if source_type == 'zip':
                     if not Path(port_source).exists() or port_source == '':
-                        print(f"移植包{port_source}未选择或不存在", file=self.log)
+                        print(tagline('error', f"移植包{port_source}未选择或不存在"), file=self.log)
                         # 重置状态+启用按钮
                         self.is_running = False
                         self.port_button.config(state='normal')
@@ -539,14 +602,14 @@ class MyUI(ttk.Labelframe):
                 else:
                     portboot, _portsys = port_source
                     if not Path(portboot).exists() or portboot == '':
-                        print("移植用boot.img未选择或不存在", file=self.log)
+                        print(tagline('error', "移植用boot.img未选择或不存在"), file=self.log)
                         # 重置状态+启用按钮
                         self.is_running = False
                         self.port_button.config(state='normal')
                         return
             elif source_type == 'zip':
                 if not Path(port_source).exists() or port_source == '':
-                    print(f"移植包{port_source}未选择或不存在", file=self.log)
+                    print(tagline('error', f"移植包{port_source}未选择或不存在"), file=self.log)
                     # 重置状态+启用按钮
                     self.is_running = False
                     self.port_button.config(state='normal')
@@ -554,7 +617,7 @@ class MyUI(ttk.Labelframe):
             else:
                 portboot, portsys = port_source
                 if not (Path(portboot).exists() and Path(portsys).exists()) or portboot == '' or portsys == '':
-                    print("移植用boot.img或system.img未选择或不存在", file=self.log)
+                    print(tagline('error', "移植用boot.img或system.img未选择或不存在"), file=self.log)
                     # 重置状态+启用按钮
                     self.is_running = False
                     self.port_button.config(state='normal')
@@ -594,7 +657,7 @@ class MyUI(ttk.Labelframe):
             
             # 校验：kernel-only 模式仅支持 img 输出（zip 输出会生成无 system 内容的坏包）
             if is_kernel_only and self.pack_type.get() == 'zip':
-                print("错误：仅移植内核模式（kernel-only）仅支持 img 输出，请将输出类型切换为 img！", file=self.log)
+                print(tagline('error', "错误：仅移植内核模式（kernel-only）仅支持 img 输出，请将输出类型切换为 img！"), file=self.log)
                 self.is_running = False
                 self.port_button.config(state='normal')
                 return
@@ -619,9 +682,9 @@ class MyUI(ttk.Labelframe):
                     port_process()  # 执行移植
                 except Exception as e:
                     import traceback
-                    print(f"【移植异常】执行过程出错：{str(e)}", file=self.log)
+                    print(tagline('error', f"【移植异常】执行过程出错：{str(e)}"), file=self.log)
                     # 打印完整堆栈，便于定位问题（只给一行 str(e) 很难排查）
-                    print(traceback.format_exc(), file=self.log)
+                    print(tagline('error', traceback.format_exc()), file=self.log)
                 finally:
                     # 无论成功/失败，都重置状态+启用按钮
                     self.is_running = False
@@ -634,8 +697,8 @@ class MyUI(ttk.Labelframe):
         except Exception as e:
             # 捕获所有异常，确保状态重置
             import traceback
-            print(f"【执行异常】{str(e)}", file=self.log)
-            print(traceback.format_exc(), file=self.log)
+            print(tagline('error', f"【执行异常】{str(e)}"), file=self.log)
+            print(tagline('error', traceback.format_exc()), file=self.log)
             self.is_running = False
             self.port_button.config(state='normal')
     
@@ -692,7 +755,7 @@ class MyUI(ttk.Labelframe):
     def _lk_scan(self):
         from .LKPatch import scan_report
         if not self._lk_selected():
-            print("请先选择固件目录并勾选要处理的镜像", file=self.log)
+            print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
         scan_report(self.lk_dir_var.get().strip().strip('"'), self.log, self._lk_selected())
 
@@ -700,7 +763,7 @@ class MyUI(ttk.Labelframe):
         from .LKPatch import patch_files, _out_dir
         sel = self._lk_selected()
         if not sel:
-            print("请先选择固件目录并勾选要处理的镜像", file=self.log)
+            print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
         patch_files(self.lk_dir_var.get().strip().strip('"'), self.log, sel,
                     patch_a=self.lk_var_a.get(), patch_b=self.lk_var_b.get(),
@@ -711,7 +774,7 @@ class MyUI(ttk.Labelframe):
     def _lk_verify(self):
         from .LKPatch import verify_files
         if not self._lk_selected():
-            print("请先选择固件目录并勾选要处理的镜像", file=self.log)
+            print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
         verify_files(self.lk_dir_var.get().strip().strip('"'), self.log, self._lk_selected())
 
@@ -719,7 +782,7 @@ class MyUI(ttk.Labelframe):
         from .LKPatch import restore_files
         sel = self._lk_selected()
         if not sel:
-            print("请先选择固件目录并勾选要处理的镜像", file=self.log)
+            print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
         names = '\n'.join('  ' + Path(p).name for p in sel)
         if not messagebox.askyesno("LK去警告", "将用备份覆盖以下文件：\n\n%s\n\n确认还原？" % names):
@@ -735,7 +798,7 @@ class MyUI(ttk.Labelframe):
         try:
             os.startfile(outdir)
         except Exception as e:
-            print(f"打开输出目录失败：{e}", file=self.log)
+            print(tagline('error', f"打开输出目录失败：{e}"), file=self.log)
 
     def _oppo_browse(self):
         f = _askopenfilename(
@@ -750,7 +813,7 @@ class MyUI(ttk.Labelframe):
     def _oppo_start(self):
         fw = self.oppo_fw_var.get().strip().strip('"')
         if not fw or not Path(fw).is_file():
-            print("请先选择固件文件（.ofp/.ozip/.ops）", file=self.log)
+            print(tagline('warn', "请先选择固件文件（.ofp/.ozip/.ops）"), file=self.log)
             return
         import time
         ts = time.strftime("%Y%m%d-%H：%M：%S")
@@ -774,7 +837,7 @@ class MyUI(ttk.Labelframe):
                     "MTK OFP / OPS / 加密型 QC OFP 为分区镜像流，本次仍按 img 输出。"
                 )
                 out_type = 'img'
-        print(file=self.log)
+        print('', file=self.log)
         print("=" * 60, file=self.log)
         print(f"【OPPO解密】开始解密，输出目录：{outdir}，输出类型：{'zip 卡刷包（不展开）' if out_type == 'zip' else 'img 镜像（展开并转换分区镜像）'}", file=self.log)
 
@@ -786,7 +849,7 @@ class MyUI(ttk.Labelframe):
             except Exception as e:
                 ok = False
                 msg = f'解密异常：{e}'
-                print(f"【解密异常】{e}", file=self.log)
+                print(tagline('error', f"【解密异常】{e}"), file=self.log)
 
             def restore():
                 self.oppo_start_btn.config(state='normal', text='开始解密')
@@ -871,8 +934,8 @@ class MyUI(ttk.Labelframe):
                     _h = _v.get()
             if _g is not None and _h is not None and _g != _h:
                 if not getattr(self, '_ghwc_warned', False):
-                    print("【警告】gralloc 与 hwcomposer 只勾选了一个：二者必须成套替换，"
-                          "只换其中一个会导致黑屏！请保持同时勾选或同时取消。", file=self.log)
+                    print(tagline('warn', "【警告】gralloc 与 hwcomposer 只勾选了一个：二者必须成套替换，"
+                          "只换其中一个会导致黑屏！请保持同时勾选或同时取消。"), file=self.log)
                     self._ghwc_warned = True
             else:
                 self._ghwc_warned = False
@@ -1408,6 +1471,18 @@ class MyUI(ttk.Labelframe):
         _log_toolbar = ttk.Frame(logframe)
         _log_toolbar.pack(side='top', fill='x', padx=4, pady=(2, 0))
         ttk.Button(_log_toolbar, text="清空日志", width=9, command=self.log.clear).pack(side='right')
+        # 日志过滤：三个复选框共用一个 IntVar（勾任一项自动取消其余），全不勾=显示全部
+        self._log_filter_var = IntVar(value=0)
+        ttk.Label(_log_toolbar, text="只看：").pack(side='left', padx=(2, 2))
+        for _val, _text in ((1, "设备属性"), (2, "警告"), (3, "错误")):
+            ttk.Checkbutton(
+                _log_toolbar,
+                text=_text,
+                variable=self._log_filter_var,
+                onvalue=_val,
+                offvalue=0,
+                command=self._on_log_filter_change,
+            ).pack(side='left', padx=(0, 4))
         self.log.pack(side='left', fill='both', expand=True, anchor='center')
         logframe.pack(side='left', padx=5, pady=5, fill='both', expand='yes')
 
@@ -1426,6 +1501,11 @@ class MyUI(ttk.Labelframe):
         src = self.update_source.get()
         threading.Thread(target=lambda: self._fetch_update_worker(src, silent=True), daemon=True).start()
 
+
+    def _on_log_filter_change(self):
+        """日志过滤复选框回调：三个复选框共用一个变量，勾选任一项会自动取消另外两项；
+        全部取消（值为 0）时恢复显示全部日志。"""
+        self.log.set_filter(_LOG_FILTER_MAP.get(self._log_filter_var.get()))
 
     def _set_window_icon(self):
         """设置窗口图标：Windows 用透明标题栏 ico，其他平台用 png。"""

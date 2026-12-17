@@ -17,6 +17,7 @@ import os
 import time
 import struct
 from typing import Dict, List, Optional, Tuple
+from .logtag import tagline
 
 # ----------------------------------------------------------------------------
 # 常量
@@ -410,9 +411,9 @@ def run_lk_patch(folder: str, log=None) -> bool:
     print("【LK去警告】开始处理固件目录中的 LK 镜像...", file=std)
     files = detect_lk_files(folder)
     if not files:
-        print(f"  ! 目录中未检测到 LK 镜像：{folder}", file=std)
-        print("  （查找：lk.img / lk2.img / lk.bin / lk2.bin / lk_a / lk_b 等）", file=std)
-        print("【LK去警告】无镜像可处理，流程结束", file=std)
+        print(tagline('warn', f"  ! 目录中未检测到 LK 镜像：{folder}"), file=std)
+        print(tagline('warn', "  （查找：lk.img / lk2.img / lk.bin / lk2.bin / lk_a / lk_b 等）"), file=std)
+        print(tagline('warn', "【LK去警告】无镜像可处理，流程结束"), file=std)
         return False
     print(f"  ├─ 检测到 {len(files)} 个 LK 镜像：", file=std)
     for f in files:
@@ -424,7 +425,7 @@ def run_lk_patch(folder: str, log=None) -> bool:
         try:
             data = read_file(lk_path)
         except Exception as e:
-            print(f"  ! 读取失败：{e}", file=std)
+            print(tagline('error', f"  ! 读取失败：{e}"), file=std)
             ok_all = False
             continue
 
@@ -440,7 +441,7 @@ def run_lk_patch(folder: str, log=None) -> bool:
         print(f"  └─ 适配结论：{info['fit']}", file=std)
 
         if not info['fit_ok']:
-            print(f"【LK去警告】{os.path.basename(lk_path)} 不适配，已跳过（fail-safe）", file=std)
+            print(tagline('warn', f"【LK去警告】{os.path.basename(lk_path)} 不适配，已跳过（fail-safe）"), file=std)
             ok_all = False
             continue
 
@@ -455,14 +456,14 @@ def run_lk_patch(folder: str, log=None) -> bool:
         new_data, logs = apply(data)
         for lv, text in logs:
             mark = '✓' if lv == 'ok' else ('•' if lv == 'info' else '!')
-            print(f"  {mark} {text}", file=std)
+            print(tagline('warn' if lv not in ('ok', 'info') else None, f"  {mark} {text}"), file=std)
 
         # 输出补丁结果到 out/<时间戳>/（<原名>_patched.img，与普通移植输出目录一致）
         out_img = patched_path(lk_path)
         try:
             write_file(out_img, new_data)
         except Exception as e:
-            print(f"  ! 写入输出失败：{e}", file=std)
+            print(tagline('error', f"  ! 写入输出失败：{e}"), file=std)
             ok_all = False
             continue
 
@@ -473,7 +474,7 @@ def run_lk_patch(folder: str, log=None) -> bool:
                 write_file(backup, data)
                 print(f"  ├─ 已备份原镜像：{_rel(backup)}", file=std)
             except Exception as e:
-                print(f"  ! 备份失败（不影响补丁输出）：{e}", file=std)
+                print(tagline('warn', f"  ! 备份失败（不影响补丁输出）：{e}"), file=std)
 
         # 校验
         v = verify(data, new_data)
@@ -487,7 +488,7 @@ def run_lk_patch(folder: str, log=None) -> bool:
         print(f"  └─ 输出：{_rel(out_img)}", file=std)
 
     print("\n【LK去警告】处理完成！", file=std)
-    print("【提醒】LK 为 A/B 双槽（lk + lk2），两个都要刷，否则设备可能从另一槽启动，警告依旧存在！", file=std)
+    print(tagline('warn', "【提醒】LK 为 A/B 双槽（lk + lk2），两个都要刷，否则设备可能从另一槽启动，警告依旧存在！"), file=std)
     return ok_all
 
 
@@ -506,7 +507,7 @@ def scan_report(folder: str, log=None, selected=None) -> bool:
     std = log if log is not None else sys.stdout
     files = _pick(folder, selected)
     if not files:
-        print("【LK扫描】目录中未检测到 LK 镜像，请先选择固件目录", file=std)
+        print(tagline('warn', "【LK扫描】目录中未检测到 LK 镜像，请先选择固件目录"), file=std)
         return False
     print(f"【LK扫描】共 {len(files)} 个镜像，开始扫描（只检测，不打补丁）...", file=std)
     for p in files:
@@ -514,7 +515,7 @@ def scan_report(folder: str, log=None, selected=None) -> bool:
         try:
             data = read_file(p)
         except OSError as e:
-            print(f"  ! 读取失败 {name}: {e}", file=std)
+            print(tagline('error', f"  ! 读取失败 {name}: {e}"), file=std)
             continue
         s = scan(data)
         print(f"  【{name}】 {human_size(s['size'])}   MD5 {s['md5']}", file=std)
@@ -524,12 +525,12 @@ def scan_report(folder: str, log=None, selected=None) -> bool:
             print(f"    头部: magic 0x{h['magic']:08X} · ext 0x{h['ext_magic']:08X} · "
                   f"size 0x{h['size']:X} · name {h['name']!r}", file=std)
         else:
-            print(f"    头部: 异常 —— {h['reason']}", file=std)
+            print(tagline('warn', f"    头部: 异常 —— {h['reason']}"), file=std)
         print(f"    负载结束于 0x{s['payload_end']:06X}，其后 {s['tail_nonzero']} 个非零字节", file=std)
         if s['warnings']:
-            print(f"    警告文本 {len(s['warnings'])} 段:", file=std)
+            print(tagline('warn', f"    警告文本 {len(s['warnings'])} 段:"), file=std)
             for off, t in s['warnings']:
-                print(f"      @0x{off:06X}  {t}", file=std)
+                print(tagline('warn', f"      @0x{off:06X}  {t}"), file=std)
         else:
             print(f"    警告文本: 无（可能已清空）", file=std)
         if s['patch_a']:
@@ -537,9 +538,9 @@ def scan_report(folder: str, log=None, selected=None) -> bool:
             print(f"    补丁点: @0x{pa['offset']:06X}   {pa['arch']}", file=std)
             print(f"            {pa['old12'].hex().upper()}  ->  {pa['new12'].hex().upper()}", file=std)
         elif s['already_patched']:
-            print(f"    补丁点: 未找到（检测到已打补丁的痕迹）", file=std)
+            print(tagline('warn', f"    补丁点: 未找到（检测到已打补丁的痕迹）"), file=std)
         else:
-            print(f"    补丁点: 未找到 —— 镜像可能不匹配，请勿打补丁", file=std)
+            print(tagline('warn', f"    补丁点: 未找到 —— 镜像可能不匹配，请勿打补丁"), file=std)
         for k, vals in s['params'].items():
             if vals:
                 print(f"    内核参数: {k}  {len(vals)} 项（不会被改动）", file=std)
@@ -561,7 +562,7 @@ def patch_files(folder: str, log=None, selected=None,
     files = _pick(folder, selected)
     _out_dir()  # 点击打补丁即创建 out/<时间戳>/ 输出目录
     if not files:
-        print("【LK打补丁】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像", file=std)
+        print(tagline('warn', "【LK打补丁】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像"), file=std)
         return [], [], []
     print(f"【LK打补丁】开始...  补丁A={'开' if patch_a else '关'}  补丁B={'开' if patch_b else '关'}  "
           f"自动备份={'开' if auto_backup else '关'}  生成校验报告={'开' if gen_report else '关'}  "
@@ -573,7 +574,7 @@ def patch_files(folder: str, log=None, selected=None,
         try:
             data = read_file(p)
         except OSError as e:
-            print(f"    ! 读取失败: {e}", file=std)
+            print(tagline('error', f"    ! 读取失败: {e}"), file=std)
             problems.append(name)
             continue
         # 不匹配镜像直接拦截：不备份、不打补丁、不输出
@@ -590,7 +591,7 @@ def patch_files(folder: str, log=None, selected=None,
                 write_file(bak, data)
                 print(f"    已备份   : {_rel(bak)}", file=std)
             except OSError as e:
-                print(f"    备份失败: {e}", file=std)
+                print(tagline('error', f"    备份失败: {e}"), file=std)
                 problems.append(name)
                 continue
         elif os.path.exists(bak):
@@ -605,7 +606,7 @@ def patch_files(folder: str, log=None, selected=None,
         try:
             write_file(out, new)
         except OSError as e:
-            print(f"    写出失败: {e}", file=std)
+            print(tagline('error', f"    写出失败: {e}"), file=std)
             problems.append(name)
             continue
         print(f"    新   MD5 : {md5(new)}", file=std)
@@ -618,25 +619,26 @@ def patch_files(folder: str, log=None, selected=None,
             guard_ok = all(a == c for a, c in v['guards'].values())
             residual = sum(v['residual'].values())
             good = guard_ok and residual == 0 and v['header_ok']
-            print(f"    校验: 差异 {total} 字节 / {len(v['diff_ranges'])} 段 · 内核参数"
-                  f"{'完好' if guard_ok else '异常'} · 警告残留 {residual} · 头部"
-                  f"{'未变' if v['header_ok'] else '异常'}", file=std)
+            print(tagline('error' if not good else None,
+                          f"    校验: 差异 {total} 字节 / {len(v['diff_ranges'])} 段 · 内核参数"
+                          f"{'完好' if guard_ok else '异常'} · 警告残留 {residual} · 头部"
+                          f"{'未变' if v['header_ok'] else '异常'}"), file=std)
             if v.get('patch_a_offset') is not None:
                 for line in disasm_patch(new, v['patch_a_offset'], 3):
                     print(f"      {line}", file=std)
                 if not v['patch_a_ok']:
-                    print(f"      !! 补丁点反汇编与预期不符", file=std)
+                    print(tagline('error', f"      !! 补丁点反汇编与预期不符"), file=std)
                     problems.append(name)
     # 汇总
     print(f"  ---- 汇总 ----", file=std)
     print(f"  成功输出 {len(outputs)} 个文件", file=std)
     if blocked:
-        print(f"  已拦截 {len(blocked)} 个不匹配镜像（未做任何处理）:", file=std)
+        print(tagline('warn', f"  已拦截 {len(blocked)} 个不匹配镜像（未做任何处理）:"), file=std)
         for b in blocked:
-            print(f"    - {b}", file=std)
+            print(tagline('warn', f"    - {b}"), file=std)
     if problems:
-        print(f"  以下文件有问题: {', '.join(problems)}", file=std)
-    print(f"  刷入提醒：lk 与 lk2 是 A/B 双槽，两个都要刷；只刷一个的话设备可能从另一槽启动，警告依旧存在。", file=std)
+        print(tagline('error', f"  以下文件有问题: {', '.join(problems)}"), file=std)
+    print(tagline('warn', f"  刷入提醒：lk 与 lk2 是 A/B 双槽，两个都要刷；只刷一个的话设备可能从另一槽启动，警告依旧存在。"), file=std)
     return outputs, blocked, problems
 
 
@@ -646,7 +648,7 @@ def verify_files(folder: str, log=None, selected=None) -> bool:
     std = log if log is not None else sys.stdout
     files = _pick(folder, selected)
     if not files:
-        print("【LK校验】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像", file=std)
+        print(tagline('warn', "【LK校验】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像"), file=std)
         return False
     print("【LK校验】原始备份 vs 当前输出...", file=std)
     for p in files:
@@ -660,11 +662,11 @@ def verify_files(folder: str, log=None, selected=None) -> bool:
             try:
                 s = scan(read_file(p))
                 if not s['fit_ok']:
-                    print(f"  {name}: 不匹配镜像，已拦截未处理 —— {s['fit']}（因此无备份、无补丁输出可对比）", file=std)
+                    print(tagline('warn', f"  {name}: 不匹配镜像，已拦截未处理 —— {s['fit']}（因此无备份、无补丁输出可对比）"), file=std)
                     continue
             except OSError:
                 pass
-            print(f"  {name}: 没有备份 {os.path.basename(bak)}，无法对比", file=std)
+            print(tagline('warn', f"  {name}: 没有备份 {os.path.basename(bak)}，无法对比"), file=std)
             continue
         pat = patched_path(p)
         if not os.path.isfile(pat):
@@ -673,22 +675,26 @@ def verify_files(folder: str, log=None, selected=None) -> bool:
                 pat = found
         cand = [c for c in (pat, p) if os.path.isfile(c)]
         if not cand:
-            print(f"  {name}: 没有可校验的输出文件", file=std)
+            print(tagline('warn', f"  {name}: 没有可校验的输出文件"), file=std)
             continue
         out = cand[0]
         o, n = read_file(bak), read_file(out)
         v = verify(o, n)
         print(f"  【{os.path.basename(out)}】 vs {os.path.basename(bak)}", file=std)
-        print(f"    大小一致 : {'是' if v['size_same'] else '否'}", file=std)
+        print(tagline('warn' if not v['size_same'] else None,
+                      f"    大小一致 : {'是' if v['size_same'] else '否'}"), file=std)
         total = sum(e - b + 1 for b, e in v['diff_ranges'])
         print(f"    差异     : {total} 字节 / {len(v['diff_ranges'])} 段", file=std)
         for b, e in v['diff_ranges']:
             print(f"       0x{b:06X}-0x{e:06X}  ({e - b + 1} 字节)", file=std)
         for k, (a, c) in v['guards'].items():
-            print(f"    内核参数 {k}  {a} -> {c}  {'OK' if a == c else '异常'}", file=std)
+            print(tagline('error' if a != c else None,
+                          f"    内核参数 {k}  {a} -> {c}  {'OK' if a == c else '异常'}"), file=std)
         res = sum(v['residual'].values())
-        print(f"    警告文本残留: {res}  {'OK' if res == 0 else '仍有残留'}", file=std)
-        print(f"    头部未变 : {'是' if v['header_ok'] else '否'}", file=std)
+        print(tagline('warn' if res != 0 else None,
+                      f"    警告文本残留: {res}  {'OK' if res == 0 else '仍有残留'}"), file=std)
+        print(tagline('error' if not v['header_ok'] else None,
+                      f"    头部未变 : {'是' if v['header_ok'] else '否'}"), file=std)
         print(f"    MD5 原始 : {v['md5_orig']}", file=std)
         print(f"    MD5 补丁 : {v['md5_new']}", file=std)
         if v.get('patch_a_offset') is not None:
@@ -705,7 +711,7 @@ def restore_files(folder: str, log=None, selected=None) -> bool:
     std = log if log is not None else sys.stdout
     files = _pick(folder, selected)
     if not files:
-        print("【LK还原】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像", file=std)
+        print(tagline('warn', "【LK还原】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像"), file=std)
         return False
     todo = []
     for p in files:
@@ -717,7 +723,7 @@ def restore_files(folder: str, log=None, selected=None) -> bool:
         if os.path.isfile(bak):
             todo.append((p, bak))
     if not todo:
-        print("【LK还原】没有找到备份文件，无需还原", file=std)
+        print(tagline('warn', "【LK还原】没有找到备份文件，无需还原"), file=std)
         return False
     print("【LK还原】用备份覆盖原文件...", file=std)
     for p, bak in todo:
@@ -725,6 +731,6 @@ def restore_files(folder: str, log=None, selected=None) -> bool:
             write_file(p, read_file(bak))
             print(f"  已还原 {os.path.basename(p)}  <-  {os.path.basename(bak)}", file=std)
         except OSError as e:
-            print(f"  还原失败 {os.path.basename(p)}: {e}", file=std)
+            print(tagline('error', f"  还原失败 {os.path.basename(p)}: {e}"), file=std)
     print("【LK还原】还原完成", file=std)
     return True

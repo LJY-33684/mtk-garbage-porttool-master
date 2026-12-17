@@ -2,7 +2,7 @@ import re
 import time
 from io import StringIO
 from pathlib import Path
-from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, BadZipFile
 from os import walk, getcwd, chdir, symlink, readlink, name as osname, stat, lstat, unlink, chmod
 import os
 import os.path as op
@@ -33,6 +33,7 @@ import platform
 import gzip
 import zlib
 import struct
+from .logtag import tagline
 
 if osname == 'nt':
     from ctypes import windll, wintypes
@@ -325,17 +326,17 @@ def _system_info_rows(prop_path, sys_dir):
 
 
 def _print_rows(std, title, rows):
-    """以树形缩进打印信息区块。"""
+    """以树形缩进打印信息区块（整块属于设备属性，来源处打 prop 标记）。"""
     if not rows:
-        print(f"{title}：未读取到有效信息", file=std)
+        print(tagline('prop', f"{title}：未读取到有效信息"), file=std)
         return
-    print(f"{title}：", file=std)
+    print(tagline('prop', f"{title}："), file=std)
     for i, (k, v) in enumerate(rows):
         prefix = "  ├─ " if i < len(rows) - 1 else "  └─ "
-        print(f"{prefix}{k}：{v}", file=std)
+        print(tagline('prop', f"{prefix}{k}：{v}"), file=std)
 
 
-tool_author = 'affggh'; tool_version = '1.3.7.033'
+tool_author = 'affggh'; tool_version = '1.3.7.045'
 
 class proputil:
     def __init__(self, propfile: str):
@@ -634,9 +635,35 @@ class ziputil:
             pass
 
     def decompress(zippath: str, outdir: str):
-        with ZipFile(zippath, 'r') as zipf:
+        """解压 zip 到 outdir。
+
+        #33：包损坏时给出可读提示，不静默跳过任何条目。任一条目数据损坏
+        （CRC 不符 / deflate 流非法 / 文件头非法）时，先删除写了一半的目标文件，
+        再抛出说明“移植包损坏、请重新获取”的异常；中央目录本身读不出来
+        （多为下载不完整）时同样处理。
+        """
+        outdir_abs = op.abspath(outdir)
+        try:
+            zipf = ZipFile(zippath, 'r')
+        except BadZipFile:
+            raise ValueError(
+                f"移植包不是有效的 zip 文件或已损坏（可能下载不完整）：{zippath}，请重新获取移植包"
+            ) from None
+        with zipf:
             for name in zipf.namelist():
-                ziputil._safe_extract_member(zipf, name, outdir)
+                try:
+                    ziputil._safe_extract_member(zipf, name, outdir)
+                except (BadZipFile, zlib.error, EOFError):
+                    target = op.join(outdir_abs, name)
+                    if op.isfile(target):
+                        try:
+                            unlink(target)
+                        except OSError:
+                            pass
+                    raise ValueError(
+                        f"移植包内文件 {name} 数据损坏（CRC 校验失败或压缩数据异常），"
+                        "移植包可能下载不完整或已损坏，请重新获取移植包"
+                    ) from None
 
     def extract_onefile(zippath: str, filename: str, outpath: str):
         with ZipFile(zippath, 'r') as zipf:
@@ -761,7 +788,7 @@ class portutils:
         # 图形栈默认不替换：malidriver/gralloc 跨大版本保留移植源跳过，hwcomposer 保留底包照常替换。
         self._cross_major = False
         if not self.__check_exist:
-            print("【检查失败】必要文件不存在，移植流程终止", file=self.std)
+            print(tagline('error', "【检查失败】必要文件不存在，移植流程终止"), file=self.std)
             raise RuntimeError("移植初始化失败：底包或移植源文件不存在，请检查路径配置")
     
     @property
@@ -769,51 +796,51 @@ class portutils:
         # LK去警告 模式：只需 LK 镜像文件
         if self._flag('lk_patch_mode'):
             if not Path(self.bootimg).exists():
-                print(f"【缺失文件】LK镜像 {self.bootimg} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】LK镜像 {self.bootimg} 不存在"), file=self.std)
                 return False
             return True
         # Recovery 模式：只需底包Recovery + 移植Recovery（无 system 参与）
         if self._flag('recovery_only_mode'):
             if not Path(self.bootimg).exists():
-                print(f"【缺失文件】底包Recovery镜像 {self.bootimg} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】底包Recovery镜像 {self.bootimg} 不存在"), file=self.std)
                 return False
             port_boot, _port_sys = self.port_source
             if not Path(port_boot).exists():
-                print(f"【缺失文件】移植Recovery镜像 {port_boot} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】移植Recovery镜像 {port_boot} 不存在"), file=self.std)
                 return False
             return True
         # kernel-only 模式：只需底包boot + 移植源boot（无 system 参与）
         if self._flag('kernel_only_mode'):
             if not Path(self.bootimg).exists():
-                print(f"【缺失文件】底包boot镜像 {self.bootimg} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】底包boot镜像 {self.bootimg} 不存在"), file=self.std)
                 return False
             if self.source_type == 'zip':
                 if not Path(self.port_source).exists():
-                    print(f"【缺失文件】移植包 {self.port_source} 不存在", file=self.std)
+                    print(tagline('error', f"【缺失文件】移植包 {self.port_source} 不存在"), file=self.std)
                     return False
             else:
                 port_boot, _port_sys = self.port_source
                 if not Path(port_boot).exists():
-                    print(f"【缺失文件】移植用boot.img {port_boot} 不存在", file=self.std)
+                    print(tagline('error', f"【缺失文件】移植用boot.img {port_boot} 不存在"), file=self.std)
                     return False
             return True
         # 检查底包
         for i in (self.sysimg, self.bootimg):
             if not Path(i).exists():
-                print(f"【缺失文件】底包文件 {i} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】底包文件 {i} 不存在"), file=self.std)
                 return False
         # 检查移植源
         if self.source_type == 'zip':
             if not Path(self.port_source).exists():
-                print(f"【缺失文件】移植包 {self.port_source} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】移植包 {self.port_source} 不存在"), file=self.std)
                 return False
         else:
             port_boot, port_sys = self.port_source
             if not Path(port_boot).exists():
-                print(f"【缺失文件】移植用boot.img {port_boot} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】移植用boot.img {port_boot} 不存在"), file=self.std)
                 return False
             if not Path(port_sys).exists():
-                print(f"【缺失文件】移植用system.img {port_sys} 不存在", file=self.std)
+                print(tagline('error', f"【缺失文件】移植用system.img {port_sys} 不存在"), file=self.std)
                 return False
         return True
 
@@ -858,14 +885,14 @@ class portutils:
                 port_abi = _infer_dir_abi(Path("tmp/rom/system"))
                 side_name = "system"
         except Exception:
-            print(f"【信息】{side} 架构检测异常，已跳过（不影响移植）", file=self.std)
+            print(tagline('warn', f"【信息】{side} 架构检测异常，已跳过（不影响移植）"), file=self.std)
             return
         base_tag = {1: '32位', 2: '64位'}.get(base_abi, '未知')
         port_tag = {1: '32位', 2: '64位'}.get(port_abi, '未知')
         if base_abi is not None and port_abi is not None and base_abi != port_abi:
-            print(f"【严重警告】{side_name} 架构不匹配：底包 {base_tag} vs 移植源 {port_tag}", file=self.std)
-            print(f"  32 位移植包配 64 位底包（或反之）会导致内核与用户态 ABI 不匹配，开机卡在第一屏（卡一）", file=self.std)
-            print(f"  请确认移植包与底包同为 32 位或同为 64 位后再移植；本工具按勾选继续执行，不阻断", file=self.std)
+            print(tagline('warn', f"【严重警告】{side_name} 架构不匹配：底包 {base_tag} vs 移植源 {port_tag}"), file=self.std)
+            print(tagline('warn', f"  32 位移植包配 64 位底包（或反之）会导致内核与用户态 ABI 不匹配，开机卡在第一屏（卡一）"), file=self.std)
+            print(tagline('warn', f"  请确认移植包与底包同为 32 位或同为 64 位后再移植；本工具按勾选继续执行，不阻断"), file=self.std)
         else:
             if base_abi is None or port_abi is None:
                 print(f"【信息】{side_name} 架构：底包 {base_tag} / 移植源 {port_tag}（部分无法识别 ELF，仅作参考）", file=self.std)
@@ -1039,7 +1066,7 @@ class portutils:
                             print(f"  - 替换 {i}", file=self.std)
                             __replace(basedir.joinpath(i), portdir.joinpath(i))
                         else:
-                            print(f"  - 跳过 {i}（底包中不存在）", file=self.std)
+                            print(tagline('warn', f"  - 跳过 {i}（底包中不存在）"), file=self.std)
                     # 底包只有一种内核格式时，清掉移植源残留的另一格式，防止 repack 误选
                     # 保护：删除前确认 portdir 里已有底包格式的内核（即替换已成功），否则不删并警告——
                     # 避免 replace.kernel 未配对应格式时把唯一内核删掉导致 repack 报 FileNotFoundError
@@ -1064,7 +1091,7 @@ class portutils:
                             print(f"  - 替换 {i}", file=self.std)
                             __replace(basedir.joinpath(i), portdir.joinpath(i))
                         else:
-                            print(f"  - 跳过 {i}（底包中不存在）", file=self.std)
+                            print(tagline('warn', f"  - 跳过 {i}（底包中不存在）"), file=self.std)
                 case 'patch_binder_kernel':
                     print(f"【移植项】3.4.5 内核 Binder NULL 守卫补丁...", file=self.std)
                     _kn = None
@@ -1072,12 +1099,12 @@ class portutils:
                         if portdir.joinpath(_c).exists():
                             _kn = portdir.joinpath(_c); break
                     if _kn is None:
-                        print("  - 跳过（boot 内未找到内核文件）", file=self.std)
+                        print(tagline('warn', "  - 跳过（boot 内未找到内核文件）"), file=self.std)
                         continue
                     _tmpk = portdir.joinpath('kernel.patched')
                     _k = KernelImage(_kn)
                     if _k.has('selinuxfs'):
-                        print("  ! 移植源内核带 selinuxfs，可能非 3.4.5 无 SELinux 情形；仍尝试 Binder 补丁", file=self.std)
+                        print(tagline('warn', "  ! 移植源内核带 selinuxfs，可能非 3.4.5 无 SELinux 情形；仍尝试 Binder 补丁"), file=self.std)
                     _diag = []
                     _man = patch_binder(_k, str(_tmpk), _diag)
                     if _man:
@@ -1090,8 +1117,8 @@ class portutils:
                         if _tmpk.exists():
                             _tmpk.unlink()
                         for _m in _diag:
-                            print(f"  ! {_m}", file=self.std)
-                        print("  - 未打 Binder 补丁（内核可能已修补、非该代 binder，或特征/跳转校验未通过），保持原件", file=self.std)
+                            print(tagline('error', f"  ! {_m}"), file=self.std)
+                        print(tagline('warn', "  - 未打 Binder 补丁（内核可能已修补、非该代 binder，或特征/跳转校验未通过），保持原件"), file=self.std)
                 case 'selinux_disabled_cmdline':
                     print(f"【移植项】3.4.5 SELinux 启动失败防护（底包无 selinuxfs）...", file=self.std)
                     # 事实（AOSP 7.0.0_r1/7.1.2_r36）：stock init 的
@@ -1109,30 +1136,30 @@ class portutils:
                             print("  - 移植源 init 核验：无 SELinux 启动失败重启路径（已被社区补丁去除），"
                                   "cmdline disabled 作保险写入", file=self.std)
                         elif _verdict == 'stock':
-                            print("  ! 【高风险】移植源 init 仍是 stock 逻辑（解析 androidboot.selinux"
+                            print(tagline('warn', "  ! 【高风险】移植源 init 仍是 stock 逻辑（解析 androidboot.selinux"
                                   " 且引用 security_failure）：stock 7.x 只认 permissive，"
                                   "底包无 selinuxfs 时 load_policy 失败会直接重启进 recovery。"
                                   "cmdline 无法修复此路径，需先对 init 打社区补丁"
-                                  "（load_policy 失败分支 return false）后重试", file=self.std)
+                                  "（load_policy 失败分支 return false）后重试"), file=self.std)
                         elif _verdict == 'partial':
-                            print("  ! 移植源 init 的 SELinux 失败路径特征不完整（部分补丁），"
-                                  "建议人工反汇编确认 load_policy 失败是否仍会重启", file=self.std)
+                            print(tagline('warn', "  ! 移植源 init 的 SELinux 失败路径特征不完整（部分补丁），"
+                                  "建议人工反汇编确认 load_policy 失败是否仍会重启"), file=self.std)
                         else:
-                            print("  - 移植源 init 未检出该失败消息（可能为 4.x init 或非 ELF32），"
-                                  "按保险写入 cmdline", file=self.std)
+                            print(tagline('warn', "  - 移植源 init 未检出该失败消息（可能为 4.x init 或非 ELF32），"
+                                  "按保险写入 cmdline"), file=self.std)
                     else:
-                        print("  - 未找到移植源 initrd/init，无法核验 SELinux 失败路径；"
-                              "按 unknown 处理，仅写保险 cmdline", file=self.std)
+                        print(tagline('warn', "  - 未找到移植源 initrd/init，无法核验 SELinux 失败路径；"
+                              "按 unknown 处理，仅写保险 cmdline"), file=self.std)
 
                     if _verdict in ('stock', 'partial'):
-                        print("  ! 已中止本次移植：stock/partial init 无法靠 cmdline 修复，"
+                        print(tagline('error', "  ! 已中止本次移植：stock/partial init 无法靠 cmdline 修复，"
                               "继续出包会在开机时重启进 recovery；请先修 init 再重跑本项"
-                              "（不产出必然 bootloop 的包）", file=self.std)
+                              "（不产出必然 bootloop 的包）"), file=self.std)
                         return False
 
                     _bi_path = portdir.joinpath("bootinfo.txt")
                     if not _bi_path.exists():
-                        print("  - 跳过（未找到 bootinfo.txt）", file=self.std)
+                        print(tagline('warn', "  - 跳过（未找到 bootinfo.txt）"), file=self.std)
                         continue
                     _lines = [i.rstrip('\n') for i in _bi_path.open(encoding='utf-8-sig').readlines()]
                     _changed = False
@@ -1157,12 +1184,12 @@ class portutils:
                     print(f"【移植项】3.4.5 MTK 模块加载顺序重写...", file=self.std)
                     _rcdir = portdir.joinpath('initrd')
                     if not _rcdir.is_dir():
-                        print("  - 跳过（未找到 initrd 目录）", file=self.std)
+                        print(tagline('warn', "  - 跳过（未找到 initrd 目录）"), file=self.std)
                         continue
                     _rcs = sorted(p for p in _rcdir.glob('init.mt*.rc') if p.is_file()
                                   and not p.name.endswith(('.usb.rc', '.aee.rc', '.environ.rc')))
                     if not _rcs:
-                        print("  - 跳过（未找到平台主 rc）", file=self.std)
+                        print(tagline('warn', "  - 跳过（未找到平台主 rc）"), file=self.std)
                         continue
                     _rc = _rcs[0]
                     _wlan = None
@@ -1187,7 +1214,7 @@ class portutils:
                     _rcd = portdir.joinpath('initrd')
                     _bini = basedir.joinpath('initrd')
                     if not _rcd.is_dir() or not _bini.is_dir():
-                        print("  - 跳过（initrd 目录缺失）", file=self.std)
+                        print(tagline('warn', "  - 跳过（initrd 目录缺失）"), file=self.std)
                         continue
                     _targets = []
                     _rc_paths = []
@@ -1205,7 +1232,7 @@ class portutils:
                                     _targets.append(_tok.lstrip('/'))
                     _targets = list(dict.fromkeys(_targets))
                     if not _targets:
-                        print("  - 跳过（移植源 rc 未解析到 mount_all fstab 引用）", file=self.std)
+                        print(tagline('warn', "  - 跳过（移植源 rc 未解析到 mount_all fstab 引用）"), file=self.std)
                         continue
                     def _base_pick(_name):
                         _x = _bini.joinpath(_name)
@@ -1221,7 +1248,7 @@ class portutils:
                     for _name in _targets:
                         _src = _base_pick(_name)
                         if _src is None:
-                            print(f"  - 警告：底包 initrd 无任何 fstab 文件，{_name} 保持移植源原样", file=self.std)
+                            print(tagline('warn', f"  - 警告：底包 initrd 无任何 fstab 文件，{_name} 保持移植源原样"), file=self.std)
                             continue
                         _dst = _rcd.joinpath(_name)
                         _cont = _src.read_bytes()
@@ -1245,7 +1272,7 @@ class portutils:
                             print(f"  - 替换 {i}", file=self.std)
                             __replace(basedir.joinpath(i), portdir.joinpath(i))
                         else:
-                            print(f"  - 跳过 {i}（底包中不存在）", file=self.std)
+                            print(tagline('warn', f"  - 跳过 {i}（底包中不存在）"), file=self.std)
                 case 'selinux_permissive':
                     print(f"【移植项】开启SELinux宽容模式...", file=self.std)
                     if portdir.joinpath("bootinfo.txt").exists():
@@ -1263,7 +1290,7 @@ class portutils:
                                     f.write(line + '\n')
                         print(f"  - SELinux宽容模式已开启", file=self.std)
                     else:
-                        print(f"  - 跳过（未找到bootinfo.txt）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到bootinfo.txt）"), file=self.std)
                 case 'enable_adb':
                     print(f"【移植项】开启ADB调试...", file=self.std)
                     if portdir.joinpath("initrd/default.prop").exists():
@@ -1279,13 +1306,13 @@ class portutils:
                                 print(f"  - 设置 {key} = {value}", file=self.std)
                         print(f"  - ADB调试已开启", file=self.std)
                     else:
-                        print(f"  - 跳过（未找到default.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到default.prop）"), file=self.std)
                 case 'fix_storage':
                     # AMG 教程：收敛外置存储拓扑（删 /devices/ 声明 + 补标准 voldmanaged 行 + init.rc 存储修正）
                     print(f"【移植项】存储修复（AMG 教程）...", file=self.std)
                     fixdir = portdir.joinpath("initrd")
                     if not fixdir.is_dir():
-                        print(f"  - 跳过（未找到 initrd 目录）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到 initrd 目录）"), file=self.std)
                         continue
                     # 文本读取：UTF-8/GBK 严格解码保真（不静默丢字节），只按 \n 切分并归一化 \r 行尾
                     # （避免 splitlines 按 U+000B/U+000C/U+0085/U+2028 额外断行，及 CRLF 残留破坏 fstab/init 解析）
@@ -1293,7 +1320,7 @@ class portutils:
                         try:
                             _data = _p.read_bytes()
                         except OSError as e:
-                            print(f"  - 跳过 {_p.name}（读取失败：{e}）", file=self.std)
+                            print(tagline('error', f"  - 跳过 {_p.name}（读取失败：{e}）"), file=self.std)
                             return None
                         _text = None
                         for _enc in ("utf-8", "gbk"):
@@ -1303,7 +1330,7 @@ class portutils:
                             except UnicodeDecodeError:
                                 continue
                         if _text is None:
-                            print(f"  - 跳过 {_p.name}（检测到非 UTF-8/GBK 编码，保留原文件）", file=self.std)
+                            print(tagline('warn', f"  - 跳过 {_p.name}（检测到非 UTF-8/GBK 编码，保留原文件）"), file=self.std)
                             return None
                         _out = [ln.rstrip("\r") for ln in _text.split("\n")]
                         if _out and _out[-1] == "":  # 去掉文件末尾换行产生的空串，避免产物尾部多出空行
@@ -1355,7 +1382,7 @@ class portutils:
                     fstabs = sorted({fixdir.joinpath(n) for n in
                                      {p.name for p in list(fixdir.glob("fstab*")) + list(fixdir.glob("*.fstab")) if p.is_file()}})
                     if not fstabs:
-                        print(f"  - 跳过 fstab（initrd 中未找到 fstab 文件）", file=self.std)
+                        print(tagline('warn', f"  - 跳过 fstab（initrd 中未找到 fstab 文件）"), file=self.std)
                     for fstab in fstabs:
                         lines = _read_lines_safe(fstab)
                         if lines is None:
@@ -1385,7 +1412,7 @@ class portutils:
                             try:
                                 fstab.write_text(new_text, encoding="utf-8", newline='\n')  # newline='\n' 强制 LF：CRLF 会让 fstab 解析残留 \r（三张SD卡/挂载异常）
                             except OSError as e:
-                                print(f"  - 跳过 {fstab.name}（写入失败：{e}，保留原文件）", file=self.std)
+                                print(tagline('error', f"  - 跳过 {fstab.name}（写入失败：{e}，保留原文件）"), file=self.std)
                                 continue
                             print(f"  - 修正 {fstab.name}（删除 {removed} 行 /devices/ 存储声明，补充 {len(add)} 行标准声明）", file=self.std)
                         else:
@@ -1415,7 +1442,7 @@ class portutils:
                                         c = m.group(0).lower()
                                         cands[c] = cands.get(c, 0) + 1
                             except OSError as e:
-                                print(f"  - 推补芯片名遍历中断（{e}），跳过", file=self.std)
+                                print(tagline('warn', f"  - 推补芯片名遍历中断（{e}），跳过"), file=self.std)
                             if cands:
                                 chip_name = max(cands, key=cands.get)
                                 rcs = _chip_rcs(chip_name)
@@ -1430,7 +1457,7 @@ class portutils:
                                 rcs = [mt_rcs[0]]
                                 print(f"  - 未推出芯片名，回退定位平台主 rc：{mt_rcs[0].name}", file=self.std)
                     if not rcs:
-                        print(f"  - 跳过 init.rc（未定位到平台主文件 init.<chip>.rc）", file=self.std)
+                        print(tagline('warn', f"  - 跳过 init.rc（未定位到平台主文件 init.<chip>.rc）"), file=self.std)
                     fstab_name = None
                     if fstabs:
                         # mount_all 必须引用真实文件名，优先级：
@@ -1447,8 +1474,8 @@ class portutils:
                             if bare:
                                 fstab_name = "fstab"
                             else:
-                                print(f"  - 跳过 mount_all 补丁（fstab 均无芯片名且非裸 fstab："
-                                      f"{sorted(p.name for p in fstabs)}）", file=self.std)
+                                print(tagline('warn', f"  - 跳过 mount_all 补丁（fstab 均无芯片名且非裸 fstab："
+                                      f"{sorted(p.name for p in fstabs)}）"), file=self.std)
                     for rc in rcs:
                         lines = _read_lines_safe(rc)
                         if lines is None:
@@ -1561,14 +1588,14 @@ class portutils:
                                     lines[host_at + 1:host_at + 1] = add_fs
                                 else:
                                     lines += ["", "on fs"] + add_fs
-                                    print(f"  - 未找到 on fs/含 mount_all 的块，已在文件尾新建 on fs 块", file=self.std)
+                                    print(tagline('warn', f"  - 未找到 on fs/含 mount_all 的块，已在文件尾新建 on fs 块"), file=self.std)
                         changed = len(lines) != orig_len
                         if changed:
                             try:
                                 rc.write_text("\n".join(lines) + "\n", encoding="utf-8", newline='\n')  # newline='\n' 强制 LF：CRLF 会破坏 init 按 \n 切行（service 注册残留 \r，WiFi 不可用根因）
                             except OSError as e:
                                 # M5：写入失败不中断整次移植，跳过该 rc 并明确提示
-                                print(f"  - 跳过 {rc.name}（写入失败：{e}，保留原文件）", file=self.std)
+                                print(tagline('error', f"  - 跳过 {rc.name}（写入失败：{e}，保留原文件）"), file=self.std)
                                 continue
                             # 按实际改动项打印明细，避免笼统文案与实际不符（如只删了 primary_physical
                             # 却打印"补充 symlink/protect/mount_all"，误导排查）
@@ -1681,7 +1708,7 @@ class portutils:
                     prc.write_text("\n".join(plines[:pbi] + newblk + plines[pbj:]) + "\n", encoding="utf-8", newline='\n')  # newline='\n' 强制 LF，与 init.rc 同防 CRLF 破坏
                     print(f"  - 适配 {brc.name}：p2p_supplicant 对齐底包补齐 {'/'.join(need)}（disabled+oneshot，由 framework 管理 supplicant 生命周期）", file=self.std)
         except Exception as e:
-            print(f"  - 跳过 p2p_supplicant 服务对齐（{e}）", file=self.std)
+            print(tagline('warn', f"  - 跳过 p2p_supplicant 服务对齐（{e}）"), file=self.std)
 
         # 网络修复（set_cn_servers）：改为 init.rc 原生 service 直接执行 /system/bin/cnfix.sh，
         # 不再依赖 CM 系 init.d 机制（/system/bin/sysinit 遍历执行 /system/etc/init.d/*）。
@@ -1714,9 +1741,9 @@ class portutils:
                     else:
                         print("  - init.rc 已含 cnfix 服务，无需注入", file=self.std)
                 else:
-                    print("  - 跳过 cnfix 服务注入（boot ramdisk 未找到 init.rc）", file=self.std)
+                    print(tagline('warn', "  - 跳过 cnfix 服务注入（boot ramdisk 未找到 init.rc）"), file=self.std)
             except OSError as e:
-                print(f"  - 注入 cnfix 服务失败（{e}）", file=self.std)
+                print(tagline('error', f"  - 注入 cnfix 服务失败（{e}）"), file=self.std)
 
         # 连接架构适配：外置 combo（如 MT6630）需 wmt_launcher 经 /dev/stpwmt 建立 SDIO STP 通道、
         # 从 /vendor/firmware 加载固件 patch 才能上电；SoC 内置 CONSYS 仅需 wmt_loader。
@@ -1798,9 +1825,9 @@ class portutils:
                                     f.write("\n".join(launcher_blk) + "\n")
                                 print("  - 已向 init.rc 兜底追加 wmt_launcher 服务（未定位到 wmt_loader）", file=self.std)
                             else:
-                                print("  - 跳过 wmt_launcher 注入（移植源 ramdisk 无 init.rc 兜底）", file=self.std)
+                                print(tagline('warn', "  - 跳过 wmt_launcher 注入（移植源 ramdisk 无 init.rc 兜底）"), file=self.std)
             except Exception as e:
-                print(f"  - 注入 wmt_launcher 服务失败（{e}），不阻断打包", file=self.std)
+                print(tagline('error', f"  - 注入 wmt_launcher 服务失败（{e}），不阻断打包"), file=self.std)
 
         # 重新打包镜像
         print(f"【打包{imgname}】正在重新打包移植后的{imgname}...", file=self.std)
@@ -1819,11 +1846,11 @@ class portutils:
                 unlink("new-boot.img")
                 print(f"【Magisk修补】boot.img修补完成", file=self.std)
             else:
-                print(f"【Magisk修补】boot.img修补失败", file=self.std)
+                print(tagline('error', f"【Magisk修补】boot.img修补失败"), file=self.std)
             bp.cleanup()
         else:
             if self.items.get("patch_magisk"):
-                print(f"【Magisk修补】跳过（未找到magisk.apk）", file=self.std)
+                print(tagline('warn', f"【Magisk修补】跳过（未找到magisk.apk）"), file=self.std)
         
         print(f"【{'recovery移植完成' if self._flag('recovery_only_mode') else 'boot移植完成'}】{imgname}处理完毕", file=self.std)
         return True
@@ -1906,7 +1933,7 @@ class portutils:
                 dst.write_bytes(src.read_bytes())
                 print(f"  - 替换文件 {val}", file=self.std)
             else:
-                print(f"  - 跳过（底包中不存在 {val}）", file=self.std)
+                print(tagline('warn', f"  - 跳过（底包中不存在 {val}）"), file=self.std)
 
         def __replace_audiohal(patterns):
             """音频 primary HAL 替换（含跨芯片改名映射）。
@@ -2065,29 +2092,29 @@ class portutils:
         port_sdk = _read_sdk("tmp/rom/system/build.prop")
         if base_sdk is not None:
             ver = _API_VER.get(base_sdk, f"API {base_sdk}")
-            print(f"【版本检测】底包 Android {ver}（API {base_sdk}）", file=self.std)
+            print(tagline('prop', f"【版本检测】底包 Android {ver}（API {base_sdk}）"), file=self.std)
         if port_sdk is not None:
             ver = _API_VER.get(port_sdk, f"API {port_sdk}")
-            print(f"【版本检测】移植源 Android {ver}（API {port_sdk}）", file=self.std)
+            print(tagline('prop', f"【版本检测】移植源 Android {ver}（API {port_sdk}）"), file=self.std)
         if base_sdk is None or port_sdk is None:
-            print(f"【提示】未能完整读取底包/移植源的 Android 版本（build.prop 缺失或无 ro.build.version.sdk）", file=self.std)
-            print(f"  音频驱动替换将按勾选执行，无法进行跨版本自动保护；", file=self.std)
-            print(f"  若开机卡第二屏且 logcat 出现 audioserver/audioflinger 崩溃，请手动取消音频相关勾选后重试。", file=self.std)
+            print(tagline('warn', f"【提示】未能完整读取底包/移植源的 Android 版本（build.prop 缺失或无 ro.build.version.sdk）"), file=self.std)
+            print(tagline('warn', f"  音频驱动替换将按勾选执行，无法进行跨版本自动保护；"), file=self.std)
+            print(tagline('warn', f"  若开机卡第二屏且 logcat 出现 audioserver/audioflinger 崩溃，请手动取消音频相关勾选后重试。"), file=self.std)
 
         # 高版本警告：Android 8.0+ 可能引入 Treble/VNDK，文件替换移植不一定适用
         for label, sdk in (("底包", base_sdk), ("移植源", port_sdk)):
             if sdk is not None and sdk > 25:
                 ver = _API_VER.get(sdk, f"API {sdk}")
-                print(f"【警告】{label} 为 Android {ver}（API {sdk}），可能已启用 Treble/VNDK", file=self.std)
-                print(f"  本工具面向无 VNDK 的老设备（Android 7.1.2 及以下）", file=self.std)
-                print(f"  有 VNDK 的设备建议直接刷 GSI，文件替换移植可能导致硬件不工作", file=self.std)
+                print(tagline('warn', f"【警告】{label} 为 Android {ver}（API {sdk}），可能已启用 Treble/VNDK"), file=self.std)
+                print(tagline('warn', f"  本工具面向无 VNDK 的老设备（Android 7.1.2 及以下）"), file=self.std)
+                print(tagline('warn', f"  有 VNDK 的设备建议直接刷 GSI，文件替换移植可能导致硬件不工作"), file=self.std)
 
         # 跨大版本警告：底包与移植源 API 差异 >=3 视为跨大版本
         if base_sdk is not None and port_sdk is not None and abs(base_sdk - port_sdk) >= 3:
             bv = _API_VER.get(base_sdk, f"API {base_sdk}")
             pv = _API_VER.get(port_sdk, f"API {port_sdk}")
-            print(f"【警告】跨大版本移植：底包 Android {bv} → 移植源 Android {pv}", file=self.std)
-            print(f"  跨大版本 HAL 接口可能不兼容，建议同平台同 Android 大版本移植", file=self.std)
+            print(tagline('warn', f"【警告】跨大版本移植：底包 Android {bv} → 移植源 Android {pv}"), file=self.std)
+            print(tagline('warn', f"  跨大版本 HAL 接口可能不兼容，建议同平台同 Android 大版本移植"), file=self.std)
 
         # === 跨 Android 大版本硬件替换策略判定 ===
         # 独立服务型 HAL 的 ABI 随 Android 主版本变化（7.0 起 audioserver/mediacodec 独立，
@@ -2098,17 +2125,17 @@ class portutils:
             self._cross_major = True
             bv = _API_VER.get(base_sdk, f"API {base_sdk}")
             pv = _API_VER.get(port_sdk, f"API {port_sdk}")
-            print(f"【严重警告】检测到跨 Android 大版本移植：底包 Android {bv} → 移植源 Android {pv}", file=self.std)
-            print(f"  下列【独立服务型】HAL/库（音频/相机/媒体硬解/RIL/WiFi/蓝牙）跨大版本 ABI 不兼容，", file=self.std)
-            print(f"  用底包旧库覆盖移植源可能导致对应进程崩溃（音频即卡第二屏、WiFi/蓝牙/信号不可用）。", file=self.std)
-            print(f"  若已勾选这些替换项，本工具会【继续执行替换】但强烈建议取消；", file=self.std)
-            print(f"  若未勾选，则保留移植源自带实现以保证开机（代价是对应功能可能不可用）。", file=self.std)
-            print(f"  图形 gralloc/GPU(mali) 与移植源图形框架强成套，跨大版本已【保留移植源】、跳过替换；", file=self.std)
-            print(f"    用底包旧 gralloc/GPU 覆盖会黑屏/壁纸异常（词典笔 5.0→7.1.2 实证）；同版本移植则照常替换。", file=self.std)
-            print(f"    hwcomposer 例外：与底包内核 DISP/DSI 驱动强绑定，跨大版本【保留底包】（照常替换），", file=self.std)
-            print(f"    移植源高版本 hwcomposer 在底包内核上黑屏/壁纸异常（词典笔实证：换回底包 hwcomposer 立即正常）。", file=self.std)
-            print(f"  传感器/灯/电源/震动/GPS 等稳定 HAL，以及 firmware/mddb/按键布局等硬件数据照常替换；", file=self.std)
-            print(f"    modem/WiFi/蓝牙固件与射频数据（firmware、mddb）与硬件绑定，也照常替换。", file=self.std)
+            print(tagline('warn', f"【严重警告】检测到跨 Android 大版本移植：底包 Android {bv} → 移植源 Android {pv}"), file=self.std)
+            print(tagline('warn', f"  下列【独立服务型】HAL/库（音频/相机/媒体硬解/RIL/WiFi/蓝牙）跨大版本 ABI 不兼容，"), file=self.std)
+            print(tagline('warn', f"  用底包旧库覆盖移植源可能导致对应进程崩溃（音频即卡第二屏、WiFi/蓝牙/信号不可用）。"), file=self.std)
+            print(tagline('warn', f"  若已勾选这些替换项，本工具会【继续执行替换】但强烈建议取消；"), file=self.std)
+            print(tagline('warn', f"  若未勾选，则保留移植源自带实现以保证开机（代价是对应功能可能不可用）。"), file=self.std)
+            print(tagline('warn', f"  图形 gralloc/GPU(mali) 与移植源图形框架强成套，跨大版本已【保留移植源】、跳过替换；"), file=self.std)
+            print(tagline('warn', f"    用底包旧 gralloc/GPU 覆盖会黑屏/壁纸异常（词典笔 5.0→7.1.2 实证）；同版本移植则照常替换。"), file=self.std)
+            print(tagline('warn', f"    hwcomposer 例外：与底包内核 DISP/DSI 驱动强绑定，跨大版本【保留底包】（照常替换），"), file=self.std)
+            print(tagline('warn', f"    移植源高版本 hwcomposer 在底包内核上黑屏/壁纸异常（词典笔实证：换回底包 hwcomposer 立即正常）。"), file=self.std)
+            print(tagline('warn', f"  传感器/灯/电源/震动/GPS 等稳定 HAL，以及 firmware/mddb/按键布局等硬件数据照常替换；"), file=self.std)
+            print(tagline('warn', f"    modem/WiFi/蓝牙固件与射频数据（firmware、mddb）与硬件绑定，也照常替换。"), file=self.std)
 
         # 执行system移植逻辑
         print(f"【开始移植】执行system.img移植逻辑...", file=self.std)
@@ -2145,28 +2172,28 @@ class portutils:
                 if (self._cross_major and replace_type in GRAPHICS_REPLACE_GROUPS
                         and not self._flag('legacy345_mode')):
                     print(f"【移植项】替换{replace_type}相关文件...", file=self.std)
-                    print(f"  ! 跨大版本图形栈：{replace_type} 与移植源图形框架（surfaceflinger）强成套，", file=self.std)
-                    print(f"  ! 用底包旧图形栈覆盖移植源会导致黑屏/壁纸异常（词典笔 5.0→7.1.2 实证）。", file=self.std)
-                    print(f"  ! 已【保留移植源】图形栈、跳过替换；同版本移植仍会正常替换。", file=self.std)
+                    print(tagline('warn', f"  ! 跨大版本图形栈：{replace_type} 与移植源图形框架（surfaceflinger）强成套，"), file=self.std)
+                    print(tagline('warn', f"  ! 用底包旧图形栈覆盖移植源会导致黑屏/壁纸异常（词典笔 5.0→7.1.2 实证）。"), file=self.std)
+                    print(tagline('warn', f"  ! 已【保留移植源】图形栈、跳过替换；同版本移植仍会正常替换。"), file=self.std)
                     continue
                 if self._cross_major and replace_type == 'hwcomposer':
                     print(f"【移植项】替换hwcomposer相关文件...", file=self.std)
-                    print(f"  ! 跨大版本：hwcomposer 与底包内核 DISP/DSI 驱动强绑定，", file=self.std)
-                    print(f"  ! 移植源高版本 hwcomposer 在底包内核上黑屏/壁纸异常（词典笔 5.0→7.1.2 实证），", file=self.std)
-                    print(f"  ! 已【保留底包】hwcomposer（照常替换）；gralloc/GPU 仍保留移植源。", file=self.std)
+                    print(tagline('warn', f"  ! 跨大版本：hwcomposer 与底包内核 DISP/DSI 驱动强绑定，"), file=self.std)
+                    print(tagline('warn', f"  ! 移植源高版本 hwcomposer 在底包内核上黑屏/壁纸异常（词典笔 5.0→7.1.2 实证），"), file=self.std)
+                    print(tagline('warn', f"  ! 已【保留底包】hwcomposer（照常替换）；gralloc/GPU 仍保留移植源。"), file=self.std)
                 if self._cross_major and replace_type in CROSS_SKIP_REPLACE_GROUPS:
                     print(f"【移植项】替换{replace_type}相关文件...", file=self.std)
-                    print(f"  ! 跨大版本高风险：{replace_type} 为独立服务型 HAL，底包旧库覆盖移植源", file=self.std)
-                    print(f"  ! 可能导致对应进程崩溃（音频卡第二屏 / WiFi/蓝牙/信号不可用）。", file=self.std)
-                    print(f"  ! 已按勾选继续执行替换；若刷入后功能异常，请取消该项后重新移植。", file=self.std)
+                    print(tagline('warn', f"  ! 跨大版本高风险：{replace_type} 为独立服务型 HAL，底包旧库覆盖移植源"), file=self.std)
+                    print(tagline('warn', f"  ! 可能导致对应进程崩溃（音频卡第二屏 / WiFi/蓝牙/信号不可用）。"), file=self.std)
+                    print(tagline('warn', f"  ! 已按勾选继续执行替换；若刷入后功能异常，请取消该项后重新移植。"), file=self.std)
                 # auto 模式下手动选项优先：若 replace 字典有配置则用手动路径覆盖自动替换结果
                 if not self.items.get('replace', {}).get(replace_type):  # #55补：空值也跳过（防空转）
                     continue  # 该方案未配置此替换项的路径，跳过
                 if replace_type in AUDIO_REPLACE_GROUPS:
-                    print(f"  ! 【高风险警告】你手动开启了「{replace_type}」替换。", file=self.std)
-                    print(f"  ! 音频硬件 HAL / 效果策略配置 / 功放库与移植源 ROM 的音频框架（audioflinger 等）强成套，", file=self.std)
-                    print(f"  ! 跨机型覆盖底包音频——即使同芯片、同 Android 版本——也可能导致 audioserver 崩溃、卡第二屏或外放异常。", file=self.std)
-                    print(f"  ! 该选项默认关闭以优先保证开机；若刷入后卡第二屏 / 无声音 / 炸外放，请取消「{replace_type}」后重新移植。", file=self.std)
+                    print(tagline('warn', f"  ! 【高风险警告】你手动开启了「{replace_type}」替换。"), file=self.std)
+                    print(tagline('warn', f"  ! 音频硬件 HAL / 效果策略配置 / 功放库与移植源 ROM 的音频框架（audioflinger 等）强成套，"), file=self.std)
+                    print(tagline('warn', f"  ! 跨机型覆盖底包音频——即使同芯片、同 Android 版本——也可能导致 audioserver 崩溃、卡第二屏或外放异常。"), file=self.std)
+                    print(tagline('warn', f"  ! 该选项默认关闭以优先保证开机；若刷入后卡第二屏 / 无声音 / 炸外放，请取消「{replace_type}」后重新移植。"), file=self.std)
                 if replace_type == 'audiohal':
                     print(f"【移植项】替换audiohal相关文件...", file=self.std)
                     print(f"  - 音频 primary HAL 走改名映射：底包 audio.primary.<底包平台> -> audio.primary.<移植源平台>", file=self.std)
@@ -2178,7 +2205,7 @@ class portutils:
                     if base_prefix.joinpath(i).exists() or "*" in i:
                         __replace(i)
                     else:
-                        print(f"  - 跳过 {i}（底包中不存在）", file=self.std)
+                        print(tagline('warn', f"  - 跳过 {i}（底包中不存在）"), file=self.std)
                 continue
             
             match item:
@@ -2200,7 +2227,7 @@ class portutils:
                                 print(f"  - 设置 {key} = {value}", file=self.std)
                         print(f"  - {sim_type}模式已配置完成", file=self.std)
                     else:
-                        print(f"  - 跳过（未找到system/build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到system/build.prop）"), file=self.std)
                 case 'fit_density':
                     print(f"【移植项】同步底包屏幕DPI...", file=self.std)
                     port_prop = port_prefix.joinpath("build.prop")
@@ -2213,9 +2240,9 @@ class portutils:
                                 print(f"  - 同步DPI值：{dpi_value}", file=self.std)
                                 print(f"  - 提示：ro. 属性只写一次，若被更早来源（ramdisk/cust/lk）先设置，build.prop 中的值会被忽略，开机后请核实实际生效密度", file=self.std)
                             else:
-                                print(f"  - 跳过（底包中未找到ro.sf.lcd_density）", file=self.std)
+                                print(tagline('warn', f"  - 跳过（底包中未找到ro.sf.lcd_density）"), file=self.std)
                     else:
-                        print(f"  - 跳过（未找到build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到build.prop）"), file=self.std)
                 case 'change_timezone':
                     print(f"【移植项】同步底包时区...", file=self.std)
                     port_prop = port_prefix.joinpath("build.prop")
@@ -2227,9 +2254,9 @@ class portutils:
                                 pp.setprop('persist.sys.timezone', timezone)
                                 print(f"  - 同步时区：{timezone}", file=self.std)
                             else:
-                                print(f"  - 跳过（底包中未找到persist.sys.timezone）", file=self.std)
+                                print(tagline('warn', f"  - 跳过（底包中未找到persist.sys.timezone）"), file=self.std)
                     else:
-                        print(f"  - 跳过（未找到build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到build.prop）"), file=self.std)
                 case 'change_locale':
                     print(f"【移植项】同步底包语言区域...", file=self.std)
                     port_prop = port_prefix.joinpath("build.prop")
@@ -2247,9 +2274,9 @@ class portutils:
                                     pp.setprop('ro.product.locale.region', region)
                                 print(f"  - 同步语言区域：{locale}", file=self.std)
                             else:
-                                print(f"  - 跳过（底包中未找到 ro.product.locale / persist.sys.locale）", file=self.std)
+                                print(tagline('warn', f"  - 跳过（底包中未找到 ro.product.locale / persist.sys.locale）"), file=self.std)
                     else:
-                        print(f"  - 跳过（未找到build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到build.prop）"), file=self.std)
                 case 'set_cn_servers':
                     print(f"【移植项】切换网络连通性检测/时间服务器为国内节点...", file=self.std)
                     build_prop_path = port_prefix.joinpath("build.prop")
@@ -2268,7 +2295,7 @@ class portutils:
                                 print(f"  - 设置 {key} = {value}", file=self.std)
                         print(f"  - 已写入 build.prop（兜底：部分框架/老版本仍读取 ro.* 属性）", file=self.std)
                     else:
-                        print(f"  - 跳过 build.prop（未找到 system/build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过 build.prop（未找到 system/build.prop）"), file=self.std)
                     # Android 7.1+ 网络验证/时间服务器只读 settings 全局表（captive_portal_* / ntp_server），
                     # 不读 build.prop 的 ro.* 属性；settings 表存在 /data，system 镜像侧改不到。
                     # 方案：boot 侧注入 cnfix 服务（service cnfix），开机由 init 以 root 直接执行 /system/bin/cnfix.sh 写 settings。
@@ -2312,10 +2339,10 @@ class portutils:
                             script_path.parent.mkdir(parents=True, exist_ok=True)
                             with script_path.open('w', encoding='utf-8', newline='\n') as f:
                                 f.write(script)
-                            print(f"  - 未找到独立模板 cnfix.sh，已注入内置默认 /system/bin/cnfix.sh（如需自定义请在工具根目录创建 cnfix.sh 后重跑移植）", file=self.std)
-                        print("  - boot 侧已注入 cnfix 服务（service cnfix + boot_completed 触发），不依赖 init.d/sysinit", file=self.std)
+                            print(tagline('warn', f"  - 未找到独立模板 cnfix.sh，已注入内置默认 /system/bin/cnfix.sh（如需自定义请在工具根目录创建 cnfix.sh 后重跑移植）"), file=self.std)
+                        print(tagline('warn', "  - boot 侧已注入 cnfix 服务（service cnfix + boot_completed 触发），不依赖 init.d/sysinit"), file=self.std)
                     except OSError as e:
-                        print(f"  - 注入 cnfix 脚本失败（{e}），仅保留 build.prop 兜底", file=self.std)
+                        print(tagline('error', f"  - 注入 cnfix 脚本失败（{e}），仅保留 build.prop 兜底"), file=self.std)
                 case 'fix_storage_system':
                     # AMG 教程补充节：6582 设备移植 6572 固件后存储仍异常时，
                     # 从同版本 6582 移植包提取 sdcard/vold 替换进移植后 system。
@@ -2327,23 +2354,23 @@ class portutils:
                     base_sdk = _read_sdk(str(base_prefix.joinpath("build.prop")))
                     port_sdk = _read_sdk(str(port_prefix.joinpath("build.prop")))
                     if base_sdk is not None and port_sdk is not None and base_sdk != port_sdk:
-                        print(f"  ! 注意：底包 API {base_sdk} vs 移植源 API {port_sdk} 不一致，", file=self.std)
-                        print(f"  ! vold/sdcard 与 Android 版本强绑定，跨版本替换可能直接不可用；", file=self.std)
-                        print(f"  ! 已按勾选继续执行（提示不阻断，若刷入后存储异常请取消此项）", file=self.std)
+                        print(tagline('warn', f"  ! 注意：底包 API {base_sdk} vs 移植源 API {port_sdk} 不一致，"), file=self.std)
+                        print(tagline('warn', f"  ! vold/sdcard 与 Android 版本强绑定，跨版本替换可能直接不可用；"), file=self.std)
+                        print(tagline('warn', f"  ! 已按勾选继续执行（提示不阻断，若刷入后存储异常请取消此项）"), file=self.std)
                     elif base_sdk is None or port_sdk is None:
-                        print(f"  ! 提示：未能读取底包/移植源 Android 版本（build.prop 缺失或无 SDK），", file=self.std)
-                        print(f"  ! 无法校验版本一致性，请自行确认底包与移植源为同安卓版本", file=self.std)
+                        print(tagline('warn', f"  ! 提示：未能读取底包/移植源 Android 版本（build.prop 缺失或无 SDK），"), file=self.std)
+                        print(tagline('warn', f"  ! 无法校验版本一致性，请自行确认底包与移植源为同安卓版本"), file=self.std)
                     _symlink_mark = bytes.fromhex('213C73796D6C696E6B3EFFFE')  # !<symlink> + UTF-16LE 目标（M9：识别软链接标记形态）
                     for f in ('bin/sdcard', 'bin/vold'):
                         src = base_prefix.joinpath(f)
                         dst = port_prefix.joinpath(f)
                         if not src.is_file():
-                            print(f"  - 跳过 {f}（底包中不存在）", file=self.std)
+                            print(tagline('warn', f"  - 跳过 {f}（底包中不存在）"), file=self.std)
                             continue
                         try:
                             data = src.read_bytes()
                         except OSError as e:
-                            print(f"  - 跳过 {f}（读取失败：{e}）", file=self.std)
+                            print(tagline('error', f"  - 跳过 {f}（读取失败：{e}）"), file=self.std)
                             continue
                         _digest = sha256(data).hexdigest()[:12]
                         if data[:len(_symlink_mark)] == _symlink_mark:
@@ -2360,7 +2387,7 @@ class portutils:
                             dst.write_bytes(data)
                         except OSError as e:
                             # M10：复制失败不中断整次移植，跳过该项并明确提示
-                            print(f"  - 跳过 {f}（写入失败：{e}）", file=self.std)
+                            print(tagline('error', f"  - 跳过 {f}（写入失败：{e}）"), file=self.std)
                             continue
                         print(f"  - 替换 {f}（{_desc}，sha256:{_digest}，底包 -> 移植源）", file=self.std)
                     print(f"  - system侧存储修复完成", file=self.std)
@@ -2375,12 +2402,12 @@ class portutils:
                     for _rel in ('usr/keylayout/Generic.kl', 'usr/keylayout/mtk-kpd.kl'):
                         _p = port_prefix.joinpath(_rel)
                         if not _p.is_file():
-                            print(f"  - 跳过 {_rel}（移植源中不存在）", file=self.std)
+                            print(tagline('warn', f"  - 跳过 {_rel}（移植源中不存在）"), file=self.std)
                             continue
                         try:
                             _raw = _p.read_bytes()
                         except OSError as _e:
-                            print(f"  - 跳过 {_rel}（读取失败：{_e}）", file=self.std)
+                            print(tagline('error', f"  - 跳过 {_rel}（读取失败：{_e}）"), file=self.std)
                             continue
                         _new = re.sub(rb'(?m)^(key\s+2)\s+[^\r\n]*',
                                       b'key 2     VOLUME_DOWN', _raw)
@@ -2393,7 +2420,7 @@ class portutils:
                             _clear_attrs(_p)
                             _p.write_bytes(_new)
                         except OSError as _e:
-                            print(f"  - 跳过 {_rel}（写入失败：{_e}）", file=self.std)
+                            print(tagline('error', f"  - 跳过 {_rel}（写入失败：{_e}）"), file=self.std)
                             continue
                         _fixed += 1
                         print(f"  - 已修复 {_rel}：key2 -> VOLUME_DOWN、key4 -> VOLUME_UP", file=self.std)
@@ -2415,7 +2442,7 @@ class portutils:
                                 print(f"  - 设置 {key} = {value}", file=self.std)
                         print(f"  - ADB调试已在build.prop中开启", file=self.std)
                     else:
-                        print(f"  - 跳过（未找到system/build.prop）", file=self.std)            
+                        print(tagline('warn', f"  - 跳过（未找到system/build.prop）"), file=self.std)            
                 case 'change_model':
                     print(f"【移植项】同步底包设备型号信息...", file=self.std)
                     keys = ['ro.product.manufacturer', 'ro.build.product', 'ro.product.model', 'ro.product.device', 'ro.product.board', 'ro.product.brand']
@@ -2429,11 +2456,11 @@ class portutils:
                                     pp.setprop(key, value)
                                     print(f"  - 设置 {key} = {value}", file=self.std)
                                 else:
-                                    print(f"  - 跳过 {key}（底包中未找到）", file=self.std)
+                                    print(tagline('warn', f"  - 跳过 {key}（底包中未找到）"), file=self.std)
                         print(f"  - 设备型号信息同步完成", file=self.std)
-                        print(f"  - 提示：ro. 属性只写一次，若被更早来源（ramdisk/cust/lk）先设置，build.prop 中的值会被忽略，开机后请核实实际生效值", file=self.std)
+                        print(tagline('warn', f"  - 提示：ro. 属性只写一次，若被更早来源（ramdisk/cust/lk）先设置，build.prop 中的值会被忽略，开机后请核实实际生效值"), file=self.std)
                     else:
-                        print(f"  - 跳过（未找到build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到build.prop）"), file=self.std)
                 case 'change_platform':
                     print(f"【移植项】同步底包平台/WLAN信息...", file=self.std)
                     keys = ['ro.mediatek.platform', 'mediatek.wlan.chip', 'mediatek.wlan.module.postfix', 'ro.hardware']
@@ -2447,10 +2474,10 @@ class portutils:
                                     pp.setprop(key, value)
                                     print(f"  - 设置 {key} = {value}", file=self.std)
                                 else:
-                                    print(f"  - 跳过 {key}（底包中未找到）", file=self.std)
+                                    print(tagline('warn', f"  - 跳过 {key}（底包中未找到）"), file=self.std)
                         print(f"  - 平台/WLAN信息同步完成", file=self.std)
                     else:
-                        print(f"  - 跳过（未找到build.prop）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到build.prop）"), file=self.std)
 
         # === 补齐移植源缺失的 bin/xbin 命令软链接 ===
         # 老芯片 ROM（CM/AOSP/类原生 zip）打包时常丢失 /system/bin、/system/xbin 的
@@ -2527,7 +2554,7 @@ class portutils:
                         _t_disp = '(原样)'
                     print(f"  - 补齐 {_rel}/{_e.name} -> {_t_disp}", file=self.std)
                 except OSError as _err:
-                    print(f"  - 跳过 {_rel}/{_e.name}（复制失败：{_err}）", file=self.std)
+                    print(tagline('error', f"  - 跳过 {_rel}/{_e.name}（复制失败：{_err}）"), file=self.std)
         if _merged:
             print(f"  - 共补齐 {_merged} 个命令软链接（来自底包，仅补缺失）", file=self.std)
         else:
@@ -2563,15 +2590,15 @@ class portutils:
                                 # #68：非 sdat 且方案未配置分区路径（或移植源 updater-script 解析不到 system）时，
                                 # generate() 返回"仅刷写 boot"脚本，system 移植静默不生效——显式警告
                                 if '仅刷写 boot' in new_script:
-                                    print(f"【警告】未解析到 system 分区路径，生成的脚本仅刷写 boot，system 移植不会生效（该方案未配置分区路径，且移植源 updater-script 中未找到 system 分区信息）", file=self.std)
+                                    print(tagline('warn', f"【警告】未解析到 system 分区路径，生成的脚本仅刷写 boot，system 移植不会生效（该方案未配置分区路径，且移植源 updater-script 中未找到 system 分区信息）"), file=self.std)
                                 f.seek(0, 0)
                                 f.truncate()
                                 f.write(new_script)
                                 print(f"  - 刷机脚本生成成功", file=self.std)
                             else:
-                                print(f"  - 刷机脚本生成失败（未解析到分区信息，请确认移植源updater-script含分区路径）", file=self.std)
+                                print(tagline('error', f"  - 刷机脚本生成失败（未解析到分区信息，请确认移植源updater-script含分区路径）"), file=self.std)
                     else:
-                        print(f"  - 跳过（未找到updater-script）", file=self.std)
+                        print(tagline('warn', f"  - 跳过（未找到updater-script）"), file=self.std)
         
         # 打包zip
         if isinstance(self.port_source, tuple):
@@ -2652,7 +2679,7 @@ class portutils:
             ], verbose=False)
             
             if ret_code != 0:
-                print(f"【生成失败】system_raw.img创建失败（返回码：{ret_code}）", file=self.std)
+                print(tagline('error', f"【生成失败】system_raw.img创建失败（返回码：{ret_code}）"), file=self.std)
                 # M3 修复：失败时清理可能已创建的半成品，避免误刷
                 if self.outdir.joinpath("system_raw.img").exists():
                     unlink(str(self.outdir.joinpath("system_raw.img")))
@@ -2672,7 +2699,7 @@ class portutils:
                 fixed = fix_symlinks(str(self.outdir.joinpath("system_raw.img")), log=self.std)
                 print(f"  - 修复完成，共转换 {fixed} 个符号链接", file=self.std)
             except Exception as e:
-                print(f"  - 符号链接修复失败：{e}", file=self.std)
+                print(tagline('error', f"  - 符号链接修复失败：{e}"), file=self.std)
 
             # 修复 make_ext4fs 可能产生的 inode bitmap 未标记问题
             print(f"\n【inode bitmap 修复】正在检查并修复 inode bitmap...", file=self.std)
@@ -2683,7 +2710,7 @@ class portutils:
                 else:
                     print(f"  - 无需修复", file=self.std)
             except Exception as e:
-                print(f"  - inode bitmap 修复异常：{e}", file=self.std)
+                print(tagline('error', f"  - inode bitmap 修复异常：{e}"), file=self.std)
 
             # 修复 make_ext4fs 可能产生的 block bitmap 未标记问题
             print(f"\n【block bitmap 修复】正在检查并修复 block bitmap...", file=self.std)
@@ -2694,7 +2721,7 @@ class portutils:
                 else:
                     print(f"  - 无需修复", file=self.std)
             except Exception as e:
-                print(f"  - block bitmap 修复异常：{e}", file=self.std)
+                print(tagline('error', f"  - block bitmap 修复异常：{e}"), file=self.std)
 
             # 文件系统一致性自查
             print(f"【一致性自查】正在校验 system_raw.img 文件系统完整性...", file=self.std)
@@ -2705,14 +2732,14 @@ class portutils:
                 else:
                     print(f"  - 一致性自查发现 {len(errs)} 个问题", file=self.std)
             except Exception as e:
-                print(f"  - 一致性自查异常：{e}", file=self.std)
+                print(tagline('error', f"  - 一致性自查异常：{e}"), file=self.std)
 
             # 转换为稀疏镜像
             print(f"【格式转换】将system_raw.img转为稀疏镜像...", file=self.std)
             ret_code, _ = self.execv([img2simg_bin, str(self.outdir.joinpath("system_raw.img")), str(self.outdir.joinpath("system.img"))], verbose=False)
             if ret_code != 0:
                 # M3 修复：img2simg 失败不再静默 return（原会导致 CLI 退出码 0 且产物缺失），改为抛错并清理半成品
-                print(f"【转换失败】稀疏镜像生成失败（返回码：{ret_code}）", file=self.std)
+                print(tagline('error', f"【转换失败】稀疏镜像生成失败（返回码：{ret_code}）"), file=self.std)
                 if self.outdir.joinpath("system.img").exists():
                     unlink(str(self.outdir.joinpath("system.img")))
                 raise RuntimeError(f"稀疏镜像 system.img 生成失败（img2simg 返回码 {ret_code}），产物未完整生成")
@@ -2761,7 +2788,7 @@ class portutils:
                 print(f"【kernel-only】仅输出 boot.img（不生成 system.img）", file=self.std)
                 print(f"  └─ boot.img：{self.outdir.as_posix()}/boot.img", file=self.std)
             else:
-                print(f"【kernel-only】错误：未找到 tmp/rom/boot.img", file=self.std)
+                print(tagline('error', f"【kernel-only】错误：未找到 tmp/rom/boot.img"), file=self.std)
             print(f"\n【打包完成】kernel-only 模式，仅 boot.img", file=self.std)
             return
 
@@ -2775,7 +2802,7 @@ class portutils:
                 print(f"【recovery-only】仅输出 recovery.img（不生成 system.img）", file=self.std)
                 print(f"  └─ recovery.img：{self.outdir.as_posix()}/recovery.img", file=self.std)
             else:
-                print(f"【recovery-only】错误：未找到 tmp/rom/recovery.img", file=self.std)
+                print(tagline('error', f"【recovery-only】错误：未找到 tmp/rom/recovery.img"), file=self.std)
             print(f"\n【打包完成】recovery-only 模式，仅 recovery.img", file=self.std)
             return
 
@@ -2843,7 +2870,7 @@ class portutils:
                         last_fpath = fpath
             print(f"  - 从刷机脚本解析到 {len(fs_label)} 条权限配置", file=self.std)
         else:
-            print(f"  - 未找到刷机脚本，使用默认权限配置", file=self.std)
+            print(tagline('warn', f"  - 未找到刷机脚本，使用默认权限配置"), file=self.std)
         
         # 补充缺失的文件权限
         print(f"【配置生成】补充文件权限配置...", file=self.std)
@@ -2961,7 +2988,7 @@ class portutils:
                 fixed = fix_symlinks(str(self.outdir.joinpath("system.img")), log=self.std)
                 print(f"  - 修复完成，共转换 {fixed} 个符号链接", file=self.std)
             except Exception as e:
-                print(f"  - 符号链接修复失败（不影响其它步骤，但建议检查镜像）：{e}", file=self.std)
+                print(tagline('error', f"  - 符号链接修复失败（不影响其它步骤，但建议检查镜像）：{e}"), file=self.std)
 
             # 修复 make_ext4fs 可能产生的 inode bitmap 未标记问题
             print(f"\n【inode bitmap 修复】正在检查并修复 inode bitmap...", file=self.std)
@@ -2972,7 +2999,7 @@ class portutils:
                 else:
                     print(f"  - 无需修复", file=self.std)
             except Exception as e:
-                print(f"  - inode bitmap 修复异常：{e}", file=self.std)
+                print(tagline('error', f"  - inode bitmap 修复异常：{e}"), file=self.std)
 
             # 修复 make_ext4fs 可能产生的 block bitmap 未标记问题
             print(f"\n【block bitmap 修复】正在检查并修复 block bitmap...", file=self.std)
@@ -2983,7 +3010,7 @@ class portutils:
                 else:
                     print(f"  - 无需修复", file=self.std)
             except Exception as e:
-                print(f"  - block bitmap 修复异常：{e}", file=self.std)
+                print(tagline('error', f"  - block bitmap 修复异常：{e}"), file=self.std)
 
             # 文件系统一致性自查（组校验和 / 位图 / 目录项类型 / 标记残留）
             print(f"\n【一致性自查】正在校验 system.img 文件系统完整性...", file=self.std)
@@ -2992,13 +3019,13 @@ class portutils:
                 if ok:
                     print(f"  - 一致性自查通过", file=self.std)
                 else:
-                    print(f"  - 一致性自查发现 {len(errs)} 个问题（建议重新生成或检查）", file=self.std)
+                    print(tagline('warn', f"  - 一致性自查发现 {len(errs)} 个问题（建议重新生成或检查）"), file=self.std)
             except Exception as e:
-                print(f"  - 一致性自查异常：{e}", file=self.std)
+                print(tagline('error', f"  - 一致性自查异常：{e}"), file=self.std)
         else:
-            print(f"【生成失败】system.img创建失败！", file=self.std)
-            print(f"  ├─ 返回码：{ret_code}", file=self.std)
-            print(f"  └─ 错误信息：{cmd_output_str[:500]}", file=self.std)
+            print(tagline('error', f"【生成失败】system.img创建失败！"), file=self.std)
+            print(tagline('error', f"  ├─ 返回码：{ret_code}"), file=self.std)
+            print(tagline('error', f"  └─ 错误信息：{cmd_output_str[:500]}"), file=self.std)
             # M3 修复：失败时清理可能已创建的半成品，避免误刷
             if self.outdir.joinpath("system.img").exists():
                 unlink(str(self.outdir.joinpath("system.img")))
@@ -3053,27 +3080,29 @@ class portutils:
         退回按内容大小封顶；勾选「忽略底包镜像大小限制」时按内容+预留生成。
         """
         if self.items.get('ignore_sysimg_size_limit', False):
-            print(f"  - 警告：已忽略底包镜像大小限制，按内容+预留生成（不按底包大小封顶）；若目标分区装不下，可能产生超分区镜像，刷入可能越界写坏相邻分区导致变砖，刷入前请自行确认分区容量", file=self.std)
-            print(f"  - 镜像大小策略：忽略底包限制，按内容+预留（{fit_size} 字节）", file=self.std)
+            print(tagline('warn', f"  - 警告：已忽略底包镜像大小限制，按内容+预留生成（不按底包大小封顶）；若目标分区装不下，可能产生超分区镜像，刷入可能越界写坏相邻分区导致变砖，刷入前请自行确认分区容量"), file=self.std)
+            print(tagline('warn', f"  - 镜像大小策略：忽略底包限制，按内容+预留（{fit_size} 字节）"), file=self.std)
             return fit_size
 
         if self.items.get('fit_base_size', True):
             if is_sparse and not real_size:
-                print("  ⚠ 警告：sparse 底包展开大小解析失败，回退按底包文件大小计算", file=self.std)
+                print(tagline('warn', "  ⚠ 警告：sparse 底包展开大小解析失败，回退按底包文件大小计算"), file=self.std)
             part_size = int(real_size) if (is_sparse and real_size) else int(sys_size)
             if part_size <= 0:
-                print("  ⚠ 警告：底包 system 大小无效，回退按内容大小封顶", file=self.std)
+                print(tagline('warn', "  ⚠ 警告：底包 system 大小无效，回退按内容大小封顶"), file=self.std)
                 return min(fit_size, sys_size)
             if fit_size > part_size:
-                print(f"  ⚠ 警告：内容预估 {fit_size} 字节（含预留）> 底包大小 {part_size} 字节；按底包大小打包可能因空间不足失败，请精简 /system 或勾选「忽略底包镜像大小限制」", file=self.std)
-            print(f"  - 镜像大小策略：按底包大小打包（{part_size} 字节 / {part_size // 4096} 个 4K 块）", file=self.std)
+                print(tagline('warn', f"  ⚠ 警告：内容预估 {fit_size} 字节（含预留）> 底包大小 {part_size} 字节；按底包大小打包可能因空间不足失败，请精简 /system 或勾选「忽略底包镜像大小限制」"), file=self.std)
+            print(tagline('warn' if fit_size > part_size else None,
+                          f"  - 镜像大小策略：按底包大小打包（{part_size} 字节 / {part_size // 4096} 个 4K 块）"), file=self.std)
             return part_size
 
         if is_sparse:
             real_mb = real_size // (1024 * 1024) if real_size else '?'
-            print(f"  ⚠ 提示：底包 system 为 sparse（压缩）格式（文件 {sys_size} 字节 ≈ {sys_size//1024//1024} MiB，真实展开约 {real_mb} MiB），已关闭按底包大小打包，按文件大小封顶可能导致镜像生成失败", file=self.std)
+            print(tagline('warn', f"  ⚠ 提示：底包 system 为 sparse（压缩）格式（文件 {sys_size} 字节 ≈ {sys_size//1024//1024} MiB，真实展开约 {real_mb} MiB），已关闭按底包大小打包，按文件大小封顶可能导致镜像生成失败"), file=self.std)
         img_size = min(fit_size, sys_size)
-        print(f"  - 镜像大小策略：按内容大小封顶（{img_size} 字节 / {img_size // 4096} 个 4K 块）", file=self.std)
+        print(tagline('warn' if is_sparse else None,
+                      f"  - 镜像大小策略：按内容大小封顶（{img_size} 字节 / {img_size // 4096} 个 4K 块）"), file=self.std)
         return img_size
 
     def __pack_fit_size(self):
@@ -3095,7 +3124,7 @@ class portutils:
                     # 不跟随符号链接：断链/目录链接不应中断打包，链接本身只占少量空间
                     total += lstat(path).st_size
                 except OSError as e:
-                    print(f"【警告】跳过无法统计的文件：{path}（{e}）", file=self.std)
+                    print(tagline('warn', f"【警告】跳过无法统计的文件：{path}（{e}）"), file=self.std)
         ratio = max(PACK_EXTRA_RESERVE, int(total) // 32)
         return int(total) + ratio
 
@@ -3118,7 +3147,7 @@ class portutils:
 
     def start(self):
         """启动移植流程"""
-        print(file=self.std)
+        print('', file=self.std)
         print("=" * 60, file=self.std)
         print(f"【开始移植】MTK低端机移植工具启动...", file=self.std)
         print(f"  ├─ 工具版本：{tool_version}", file=self.std)
@@ -3152,29 +3181,30 @@ class portutils:
         
         # kernel-only / recovery-only + zip 输出二次拦截：UI 已拦截，此处防绕过 UI 直接调用
         if self._flag('kernel_only_mode') and not self.genimg:
-            print(f"【移植失败】kernel-only（仅替换内核）仅支持 img 输出，请将输出类型切换为 img", file=self.std)
+            print(tagline('error', f"【移植失败】kernel-only（仅替换内核）仅支持 img 输出，请将输出类型切换为 img"), file=self.std)
             return False
         if self._flag('recovery_only_mode') and not self.genimg:
-            print(f"【移植失败】recovery-only（仅移植Recovery）仅支持 img 输出，请将输出类型切换为 img", file=self.std)
+            print(tagline('error', f"【移植失败】recovery-only（仅移植Recovery）仅支持 img 输出，请将输出类型切换为 img"), file=self.std)
             return False
         if self._flag('recovery_only_mode') and self.source_type == 'zip':
-            print(f"【移植失败】recovery-only（仅移植Recovery）仅支持 img 移植源（不支持 zip 卡刷包源）", file=self.std)
+            print(tagline('error', f"【移植失败】recovery-only（仅移植Recovery）仅支持 img 移植源（不支持 zip 卡刷包源）"), file=self.std)
             return False
 
         # LK去警告 模式：直接执行 LK 打补丁（无解包 / 无 system 参与）
         if self._flag('lk_patch_mode'):
             if not self.genimg:
-                print(f"【移植失败】LK去警告（仅去警告）仅支持 img 输出", file=self.std)
+                print(tagline('error', f"【移植失败】LK去警告（仅去警告）仅支持 img 输出"), file=self.std)
                 return False
             from .LKPatch import run_lk_patch
             _ok = run_lk_patch(self.bootimg, self.std)
-            print(f"\n【流程结束】LK去警告{'成功' if _ok else '失败'}，流程结束", file=self.std)
+            print(tagline('error' if not _ok else None,
+                          f"\n【流程结束】LK去警告{'成功' if _ok else '失败'}，流程结束"), file=self.std)
             return _ok
 
         try:
             self.__decompress_portzip()
             if not self.__port_boot():
-                print(f"【移植失败】boot.img移植过程出错", file=self.std)
+                print(tagline('error', f"【移植失败】boot.img移植过程出错"), file=self.std)
                 return False
             # kernel-only / recovery-only 模式：只处理 boot/recovery，跳过 system.img
             if self._flag('kernel_only_mode'):
@@ -3194,7 +3224,7 @@ class portutils:
         finally:  # 新增finally：无论成功/失败都执行清理
             # 异常冒泡到 finally 时，真正的失败点在上面最后一条执行日志附近（先清理后报错只是顺序问题）
             if sys.exc_info()[0] is not None:
-                print(f"\n【异常清理】检测到错误：真正的失败点在上面最后一条执行日志附近，以下为清理日志", file=self.std)
+                print(tagline('error', f"\n【异常清理】检测到错误：真正的失败点在上面最后一条执行日志附近，以下为清理日志"), file=self.std)
             self.clean()
     def clean(self):
         """清理临时文件；base/ 缓存默认保留，勾选"完成后清除base目录"时删除"""

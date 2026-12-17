@@ -62,6 +62,7 @@ class TeeLog:
                 sys.stdout.flush()
                 self.logfile = None
     def write(self, s):
+        s = _strip_log_tag(s)
         sys.stdout.write(s)
         if self.logfile:
             self.logfile.write(s)
@@ -74,6 +75,21 @@ class TeeLog:
             self.logfile.flush()
             self.logfile.close()
             self.logfile = None
+
+
+def _strip_log_tag(s):
+    """剥离日志类别隐藏标记（见 porttool/logtag.py）。
+
+    标记只在 GUI 日志框里用于「只看设备属性/警告/错误」过滤，
+    CLI 输出与日志文件必须保持干净，不能出现私用区字符。
+    """
+    if '\ue000' not in s:
+        return s
+    try:
+        from porttool.logtag import strip_tags
+    except Exception:
+        return s.replace('\ue000', '').replace('\ue001', '')
+    return strip_tags(s)
 
 
 def build_items(chipset, item_ons, item_offs, extra):

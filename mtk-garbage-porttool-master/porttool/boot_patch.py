@@ -11,6 +11,7 @@ import platform
 import struct
 
 from .archdetect import retTypeAndMachine
+from .logtag import tagline
 
 def getsha1(filename):
     with open(filename, 'rb') as f:
@@ -92,17 +93,17 @@ def parseMagiskApk(apk: str, arch: str = "arm64", log=stderr):
                 if magisk32_path in z.namelist():
                     saveto(z.read(magisk32_path), "magisk32")
                 else:
-                    print(f"  - 警告：apk 中未找到 {magisk32_path}，跳过 magisk32（请使用完整版 Magisk apk）", file=log)
+                    print(tagline('warn', f"  - 警告：apk 中未找到 {magisk32_path}，跳过 magisk32（请使用完整版 Magisk apk）"), file=log)
                 if arch in ["arm64-v8a", "x86_64"]:
                     magisk64_path = f"lib/{arch}/libmagisk64.so"
                     if magisk64_path in z.namelist():
                         saveto(z.read(magisk64_path), "magisk64")
                     else:
-                        print(f"  - 警告：apk 中未找到 {magisk64_path}，跳过 magisk64", file=log)
+                        print(tagline('warn', f"  - 警告：apk 中未找到 {magisk64_path}，跳过 magisk64"), file=log)
                 saveto(z.read(f"lib/{arch}/libmagiskinit.so"), "magiskinit")
 
     if not stub_found:
-        print("  - 警告：apk 中未找到 stub.apk，跳过 stub（部分 Magisk 版本可能无法正常启动）", file=log)
+        print(tagline('warn', "  - 警告：apk 中未找到 stub.apk，跳过 stub（部分 Magisk 版本可能无法正常启动）"), file=log)
 
 class BootPatcher(object):
     def __init__(
@@ -132,7 +133,7 @@ class BootPatcher(object):
 
     def __check(self):
         if not isfile(self.magiskboot):
-            print("- magiskboot文件不存在，无法完成初始化", file=self.log)
+            print(tagline('error', "- magiskboot文件不存在，无法完成初始化"), file=self.log)
             return False
         # Linux 下校验 ELF 架构，防止 x86_64 目录误放 aarch64 二进制（#2）
         if osname != 'nt':
@@ -148,11 +149,11 @@ class BootPatcher(object):
                         'i386': 0x03, 'i686': 0x03,
                     }.get(host)
                     if expected and machine != expected:
-                        print(f"- magiskboot 架构不匹配：当前主机 {host}，二进制 e_machine=0x{machine:X}",
+                        print(tagline('error', f"- magiskboot 架构不匹配：当前主机 {host}，二进制 e_machine=0x{machine:X}"),
                               file=self.log)
                         return False
             except OSError as e:
-                print(f"- 无法读取 magiskboot 架构信息：{e}", file=self.log)
+                print(tagline('error', f"- 无法读取 magiskboot 架构信息：{e}"), file=self.log)
                 return False
         return True
 
@@ -204,11 +205,11 @@ class BootPatcher(object):
     def patch(self, bootimg:str) -> bool:
         # #37：magiskboot 缺失时直接阻断，避免 subprocess 崩溃
         if not self._check_ok:
-            print("- magiskboot缺失，跳过Magisk修补", file=self.log)
+            print(tagline('error', "- magiskboot缺失，跳过Magisk修补"), file=self.log)
             return False
         # Check bootimg exist
         if not isfile(bootimg):
-            print("- boot 镜像不存在", file=self.log)
+            print(tagline('error', "- boot 镜像不存在"), file=self.log)
             return False
         
         # Unpack bootimg
@@ -219,14 +220,14 @@ class BootPatcher(object):
         match err:
             case 0: pass
             case 1:
-                print("! 不支持/未知 镜像格式", file=self.log)
+                print(tagline('error', "! 不支持/未知 镜像格式"), file=self.log)
                 return False
             case 2:
                 print("- ChromeOS 格式boot镜像", file=self.log)
-                print("- 暂不支持", file=self.log)
+                print(tagline('error', "- 暂不支持"), file=self.log)
                 return False
             case _:
-                print("! 无法解包此boot镜像", file=self.log)
+                print(tagline('error', "! 无法解包此boot镜像"), file=self.log)
                 return False
 
         print("- 检查ramdisk状态", file=self.log)
@@ -251,8 +252,8 @@ class BootPatcher(object):
                 cp("ramdisk.cpio", "ramdisk.cpio.orig")
                 rm("stock_boot.img")
             case 2: # Unsupported
-                print("- boot镜像被未知的程序修改过", file=self.log)
-                print("- 请先将其还原之原始的boot镜像", file=self.log)
+                print(tagline('error', "- boot镜像被未知的程序修改过"), file=self.log)
+                print(tagline('warn', "- 请先将其还原之原始的boot镜像"), file=self.log)
                 return False
         
         # Sony device
@@ -304,7 +305,7 @@ class BootPatcher(object):
             "add 000 .backup/.magisk config",
         ])
         if err != 0:
-            print("- 无法修补ramdisk", file=self.log)
+            print(tagline('error', "- 无法修补ramdisk"), file=self.log)
             return False
         
         rm("ramdisk.cpio.orig", "config", "magisk32.xz", "magisk64.xz", "stub.xz")
@@ -350,7 +351,7 @@ class BootPatcher(object):
             "repack", bootimg
         ])
         if err != 0:
-            print("- 打包boot镜像失败", file=self.log)
+            print(tagline('error', "- 打包boot镜像失败"), file=self.log)
             return False
 
         self.cleanup()

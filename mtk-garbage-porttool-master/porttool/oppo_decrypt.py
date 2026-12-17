@@ -29,6 +29,7 @@ from pathlib import Path
 from struct import pack, unpack
 
 from . import pyaes
+from .logtag import tagline
 
 
 def _clear_attrs(path):
@@ -262,11 +263,11 @@ def _ofp_brutekey(rf, emit):
             aeskey, aesiv = _ofp_getkey(keyid)
             data = aes_cfb128_decrypt(aeskey, aesiv, encdata)
         except Exception as e:
-            emit(f"【警告】keyid={keyid} 密钥表异常（{e}），跳过该 keyid")
+            emit(tagline('warn', f"【警告】keyid={keyid} 密钥表异常（{e}），跳过该 keyid"))
             continue
         if data[:3] == b"MMM":
             return aeskey, aesiv
-    emit("【错误】OFP 密钥不匹配（当前密钥表未覆盖此机型），已中止")
+    emit(tagline('error', "【错误】OFP 密钥不匹配（当前密钥表未覆盖此机型），已中止"))
     return None
 
 
@@ -474,12 +475,12 @@ def _qc_output_path(outdir, name, emit):
     name = name.replace('\\', '/')
     parts = [p for p in name.split('/') if p not in ('', '.')]
     if not parts or any('..' in p or ':' in p for p in parts):
-        emit(f'【警告】跳过非法输出路径：{name!r}')
+        emit(tagline('warn', f'【警告】跳过非法输出路径：{name!r}'))
         return None
     base = os.path.abspath(outdir)
     dst = os.path.abspath(os.path.join(base, *parts))
     if os.path.commonpath([base, dst]) != base:
-        emit(f'【警告】跳过输出目录之外的路径：{name!r}')
+        emit(tagline('warn', f'【警告】跳过输出目录之外的路径：{name!r}'))
         return None
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst):
@@ -534,11 +535,11 @@ def _qc_check_hashes(path, checksums, emit, padded_size=None):
             sha_status = 'bad'
     if (sha256sum and sha_status == 'bad') or (md5sum and md5status == 'bad'):
         if md5status == 'verified' and sha_status == 'bad':
-            emit(f'【校验】{os.path.basename(path)} md5 校验通过；'
-                 f'XML 的 sha256 未匹配（可能按未稀疏 / 整扇区记录）')
+            emit(tagline('warn', f'【校验】{os.path.basename(path)} md5 校验通过；'
+                 f'XML 的 sha256 未匹配（可能按未稀疏 / 整扇区记录）'))
         else:
-            emit(f'【校验】警告：{os.path.basename(path)} 校验失败 '
-                 f'(md5: {md5status} | sha256: {sha_status})')
+            emit(tagline('warn', f'【校验】警告：{os.path.basename(path)} 校验失败 '
+                 f'(md5: {md5status} | sha256: {sha_status})'))
     else:
         emit(f'【校验】{os.path.basename(path)} 校验通过 '
              f'(md5: {md5status} | sha256: {sha_status})')
@@ -628,7 +629,7 @@ def _ofp_qc(filename, outdir, emit):
     """高通 QC OFP（尾部 0x7CEF 索引 + XML 分派）解密。"""
     found = _ofp_qc_find_key(filename)
     if not found:
-        emit('【错误】未命中内置密钥表，已中止')
+        emit(tagline('error', '【错误】未命中内置密钥表，已中止'))
         return False
     pagesize, key, iv, xml_data, key_label = found
     emit(f'  - 命中 QC OFP 密钥组 {key_label}')
@@ -636,7 +637,7 @@ def _ofp_qc(filename, outdir, emit):
     try:
         xml_text = xml_bytes.decode('utf-8')
     except UnicodeDecodeError as e:
-        emit(f'【错误】QC OFP XML 解码失败：{e}')
+        emit(tagline('error', f'【错误】QC OFP XML 解码失败：{e}'))
         return False
     xml_dst = _qc_output_path(outdir, 'ProFile.xml', emit)
     if not xml_dst:
@@ -648,7 +649,7 @@ def _ofp_qc(filename, outdir, emit):
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as e:
-        emit(f'【错误】QC OFP XML 解析失败：{e}')
+        emit(tagline('error', f'【错误】QC OFP XML 解析失败：{e}'))
         return False
 
     for child in root:
@@ -673,8 +674,8 @@ def _ofp_qc_zip(filename, outdir, emit):
         with zipfile.ZipFile(filename) as zf:
             infos = zf.infolist()
             if not any(zi.flag_bits & 0x1 for zi in infos):
-                emit('【错误】不是 OPPO 高通 OFP：zip 条目未加密'
-                     '（当前仅支持带加密位的 QC zip，未加密型暂无样本）')
+                emit(tagline('error', '【错误】不是 OPPO 高通 OFP：zip 条目未加密'
+                     '（当前仅支持带加密位的 QC zip，未加密型暂无样本）'))
                 return False
             count = 0
             for zi in infos:
@@ -688,17 +689,17 @@ def _ofp_qc_zip(filename, outdir, emit):
                             open(dst, 'wb') as wf:
                         shutil.copyfileobj(src, wf, 1 << 20)
                 except RuntimeError as e:
-                    emit(f'【错误】QC OFP zip 密码不匹配或条目损坏：{e}')
+                    emit(tagline('error', f'【错误】QC OFP zip 密码不匹配或条目损坏：{e}'))
                     return False
                 count += 1
             if not count:
-                emit('【错误】QC OFP zip 内没有可解压文件')
+                emit(tagline('error', '【错误】QC OFP zip 内没有可解压文件'))
                 return False
     except zipfile.BadZipFile as e:
-        emit(f'【错误】不是有效的 QC OFP zip：{e}')
+        emit(tagline('error', f'【错误】不是有效的 QC OFP zip：{e}'))
         return False
     except OSError as e:
-        emit(f'【错误】读取 QC OFP zip 失败：{e}')
+        emit(tagline('error', f'【错误】读取 QC OFP zip 失败：{e}'))
         return False
     emit(f'  - QC OFP zip 解压完成：{count} 个文件')
     return True
@@ -788,8 +789,8 @@ def _ozip_decryptfile(key, rfilename, emit):
             free = shutil.disk_usage(os.path.dirname(os.path.abspath(rfilename))).free
             need = int(dsize * 1.2)
             if free < need:
-                emit(f"【错误】磁盘空间不足：{os.path.basename(rfilename)} 需要约 "
-                     f"{need / (1024**3):.2f} GiB，当前仅剩 {free / (1024**3):.2f} GiB")
+                emit(tagline('error', f"【错误】磁盘空间不足：{os.path.basename(rfilename)} 需要约 "
+                     f"{need / (1024**3):.2f} GiB，当前仅剩 {free / (1024**3):.2f} GiB"))
                 return False
             with open(tmp_path, 'wb') as wf:
                 rr.seek(0x1050)
@@ -830,7 +831,7 @@ def _ozip_decryptfile(key, rfilename, emit):
                     os.remove(tmp_path)
             except OSError:
                 pass
-        emit(f"【错误】解密 {os.path.basename(rfilename)} 失败：{e}")
+        emit(tagline('error', f"【错误】解密 {os.path.basename(rfilename)} 失败：{e}"))
         return False
 
 
@@ -891,7 +892,7 @@ def _ozip_mode2(filename, workdir, emit):
                             rr.seek(0x50)
                             key = _ozip_keytest(rr.read(16), emit)
                             if key is None:
-                                emit("【错误】OZIP 密钥不匹配（需从 recovery 反推密钥），已中止")
+                                emit(tagline('error', "【错误】OZIP 密钥不匹配（需从 recovery 反推密钥），已中止"))
                                 return None
                             break
                         else:
@@ -910,7 +911,7 @@ def _ozip_mode2(filename, workdir, emit):
                                 pass
                             return outzip
             else:
-                emit("【错误】固件中未找到 boot.img，无法确定密钥")
+                emit(tagline('error', "【错误】固件中未找到 boot.img，无法确定密钥"))
                 return None
 
             emit("  - 正在解密并重建固件包 ...")
@@ -928,7 +929,7 @@ def _ozip_mode2(filename, workdir, emit):
                         emit(f"  - 解密 {orgfilename}")
                         dec = os.path.join(temp, "out") + ".dec"
                         if _ozip_decryptfile2(key, os.path.join(temp, "out"), dec) == 1:
-                            emit("【错误】mode2 块结构异常，已中止")
+                            emit(tagline('error', "【错误】mode2 块结构异常，已中止"))
                             return None
                         Wzip.write(dec, orgfilename)
                         os.remove(os.path.join(temp, "out"))
@@ -949,7 +950,7 @@ def _ozip(filename, workdir, emit):
         elif magic[:2] == b"PK":
             pk = True
         else:
-            emit("【错误】OZIP 魔数无法识别（应为 OPPOENCRYPT!），已中止")
+            emit(tagline('error', "【错误】OZIP 魔数无法识别（应为 OPPOENCRYPT!），已中止"))
             return None
 
         if not pk:
@@ -957,7 +958,7 @@ def _ozip(filename, workdir, emit):
             fr.seek(0x1050)
             key = _ozip_keytest(fr.read(16), emit)
             if key is None:
-                emit("【错误】OZIP 密钥不匹配（需从 recovery 反推密钥），已中止")
+                emit(tagline('error', "【错误】OZIP 密钥不匹配（需从 recovery 反推密钥），已中止"))
                 return None
             outzip = os.path.join(workdir, os.path.basename(filename)[:-5] + ".zip")
             BATCH = 1024  # 攒批：每批 1024 组（16B 密文 + 0x4000 明文），密文拼块一次解密，避免逐 16B 起子进程
@@ -994,7 +995,7 @@ def _ozip(filename, workdir, emit):
             try:
                 zobj = zipfile.ZipFile(filename, 'r')
             except zipfile.BadZipFile as e:
-                emit("【错误】固件 zip 结构损坏或解密可能不完整（%s），已中止" % e)
+                emit(tagline('error', "【错误】固件 zip 结构损坏或解密可能不完整（%s），已中止" % e))
                 return None
             with zobj as zo:
                 clist = []
@@ -1004,7 +1005,7 @@ def _ozip(filename, workdir, emit):
                         for line in rt:
                             clist.append(line[:-1])
                 except Exception:
-                    emit("  - 未找到 oppo_metadata，按 mode2 处理 ...")
+                    emit(tagline('warn', "  - 未找到 oppo_metadata，按 mode2 处理 ..."))
                     return _ozip_mode2(filename, workdir, emit)
 
                 fname = ''
@@ -1018,10 +1019,10 @@ def _ozip(filename, workdir, emit):
                         rt.seek(0x1050)
                         key = _ozip_keytest(rt.read(16), emit)
                         if key is None:
-                            emit("【错误】OZIP 密钥不匹配（需从 recovery 反推密钥），已中止")
+                            emit(tagline('error', "【错误】OZIP 密钥不匹配（需从 recovery 反推密钥），已中止"))
                             return None
                 else:
-                    emit("【错误】固件中未找到 vbmeta.img，无法确定密钥")
+                    emit(tagline('error', "【错误】固件中未找到 vbmeta.img，无法确定密钥"))
                     return None
 
                 outzip = os.path.join(workdir, os.path.basename(filename)[:-5] + ".zip")
@@ -1264,7 +1265,7 @@ def _ops(filename, outdir, workdir, emit):
             emit(f"  - 密钥方案：{name}")
             break
     if xml is None:
-        emit("【错误】OPS 密钥不匹配（MBox4/5/6 均不支持此固件），已中止")
+        emit(tagline('error', "【错误】OPS 密钥不匹配（MBox4/5/6 均不支持此固件），已中止"))
         return False
 
     rkey = list(_OPS_KEY)
@@ -1301,7 +1302,7 @@ def _ops(filename, outdir, workdir, emit):
                     if not sparse:
                         csha = _ops_calc_digest(os.path.join(outdir, wfilename))
                         if sha256 != csha:
-                            emit(f"【警告】分区 {wfilename} SHA256 校验不一致")
+                            emit(tagline('warn', f"【警告】分区 {wfilename} SHA256 校验不一致"))
                 else:
                     for sub in item:
                         if "filename" in sub.attrib:
@@ -1318,7 +1319,7 @@ def _ops(filename, outdir, workdir, emit):
                                 csha = _ops_calc_digest(
                                     os.path.join(outdir, wfilename))
                                 if sha256 != csha:
-                                    emit(f"【警告】分区 {wfilename} SHA256 校验不一致")
+                                    emit(tagline('warn', f"【警告】分区 {wfilename} SHA256 校验不一致"))
     emit("  - OPS 全部分区导出完成")
     return True
 
@@ -1404,12 +1405,12 @@ def _convert_to_img(outdir, emit):
                 try:
                     brotli.brotli_decompress(br, dat, emit)
                 except brotli.BrotliUnavailable as e:
-                    emit(f"【错误】{e}")
-                    emit(f"【提示】{part}.new.dat.br 未转换，原文件保留在输出目录（boot/firmware 等镜像不受影响）")
+                    emit(tagline('error', f"【错误】{e}"))
+                    emit(tagline('warn', f"【提示】{part}.new.dat.br 未转换，原文件保留在输出目录（boot/firmware 等镜像不受影响）"))
                     ok = False
                     continue
                 except Exception as e:
-                    emit(f"【错误】brotli 解压失败：{e}")
+                    emit(tagline('error', f"【错误】brotli 解压失败：{e}"))
                     ok = False
                     continue
             emit(f"【解压完成】{part}.new.dat 已生成")
@@ -1419,11 +1420,11 @@ def _convert_to_img(outdir, emit):
                 sdat2img(tlist, dat, img, emit)
                 emit(f"【转换完成】{part}.img 已生成")
             except SystemExit as e:
-                emit(f"【错误】sdat2img 转换失败（exit {e.code}）")
+                emit(tagline('error', f"【错误】sdat2img 转换失败（exit {e.code}）"))
                 ok = False
                 continue
             except Exception as e:
-                emit(f"【错误】sdat2img 转换失败：{e}")
+                emit(tagline('error', f"【错误】sdat2img 转换失败：{e}"))
                 ok = False
                 continue
             # 清理大中间文件（保留 img）
@@ -1449,7 +1450,7 @@ def decrypt(path, outdir, log=None, out_type='img'):
         print(msg, file=log)
 
     if not os.path.isfile(path):
-        emit(f"【错误】固件文件不存在：{path}")
+        emit(tagline('error', f"【错误】固件文件不存在：{path}"))
         return False
     fmt = detect_format(path)
     workdir = Path("tmp/oppo_decrypt")
@@ -1458,7 +1459,7 @@ def decrypt(path, outdir, log=None, out_type='img'):
             _rmtree(workdir)
         workdir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        emit(f"【错误】无法创建输出/临时目录：{e}")
+        emit(tagline('error', f"【错误】无法创建输出/临时目录：{e}"))
         return False
     emit(f"【解密】固件：{path}")
     emit(f"【解密】识别格式：{fmt}")
@@ -1466,13 +1467,13 @@ def decrypt(path, outdir, log=None, out_type='img'):
     emit(f"【解密】输出类型：{'zip 卡刷包（不展开）' if out_type == 'zip' else 'img 镜像'}")
     if _OPENSSL is None:
         if sys.platform.startswith('linux'):
-            emit("【提示】未检测到随包/系统 OpenSSL，已自动使用内置 pyaes（纯Python）解密；"
+            emit(tagline('warn', "【提示】未检测到随包/系统 OpenSSL，已自动使用内置 pyaes（纯Python）解密；"
                  "3GB 级大包会非常慢。请确认 bin/linux/%s/openssl 存在且可执行；"
                  "也可安装系统 openssl 作为后备：Debian/Ubuntu: sudo apt install openssl，"
-                 "CentOS/RHEL: sudo dnf install openssl" % _linux_arch())
+                 "CentOS/RHEL: sudo dnf install openssl" % _linux_arch()))
         else:
-            emit("【提示】未检测到 OpenSSL 加速组件，已自动使用内置 pyaes（纯Python）解密；"
-                 "大包会明显变慢。如需加速可双击运行 bin\\win\\x86_64\\openssl.exe 及配套 DLL 存在")
+            emit(tagline('warn', "【提示】未检测到 OpenSSL 加速组件，已自动使用内置 pyaes（纯Python）解密；"
+                 "大包会明显变慢。如需加速可双击运行 bin\\win\\x86_64\\openssl.exe 及配套 DLL 存在"))
     ok = False
     try:
         Path(outdir).mkdir(parents=True, exist_ok=True)
@@ -1497,7 +1498,7 @@ def decrypt(path, outdir, log=None, out_type='img'):
                 if ok:
                     conv_ok = _convert_to_img(outdir, emit)
                     if not conv_ok:
-                        emit("【提示】QC OFP zip 解密成功，但部分分区格式转换失败，原文件已保留在输出目录")
+                        emit(tagline('warn', "【提示】QC OFP zip 解密成功，但部分分区格式转换失败，原文件已保留在输出目录"))
         elif fmt == 'ofp_qc':
             if out_type == 'zip':
                 emit("【提示】QC OFP 加密型为分区镜像流、无卡刷 zip 形态，out_type 仅对 OZIP / QC zip 型生效，本次仍按镜像输出")
@@ -1527,7 +1528,7 @@ def decrypt(path, outdir, log=None, out_type='img'):
                         for name in zf.namelist():
                             target = os.path.abspath(os.path.join(outdir_abs, name))
                             if not (target == outdir_abs or target.startswith(outdir_abs + os.sep)):
-                                emit(f"[警告] 跳过非法 zip 条目（路径穿越）: {name}")
+                                emit(tagline('warn', f"[警告] 跳过非法 zip 条目（路径穿越）: {name}"))
                                 continue
                             zf.extract(name, outdir_abs)
                     conv_ok = _convert_to_img(outdir, emit)
@@ -1535,17 +1536,17 @@ def decrypt(path, outdir, log=None, out_type='img'):
                         ok = True
                     else:
                         # #92：解密本身已成功，仅部分分区格式转换失败——不报「解密失败」
-                        emit("【提示】固件解密成功，但部分分区格式转换失败，原 .new.dat[.br] 已保留在输出目录（boot/firmware 等镜像不受影响）")
+                        emit(tagline('warn', "【提示】固件解密成功，但部分分区格式转换失败，原 .new.dat[.br] 已保留在输出目录（boot/firmware 等镜像不受影响）"))
                         ok = True
         elif fmt == 'ops':
             if out_type == 'zip':
                 emit("【提示】OPS 固件为分区镜像流、无卡刷 zip 形态，out_type 仅对 OZIP 生效，本次仍按镜像输出")
             ok = _ops(path, outdir, str(workdir), emit)
         else:
-            emit("【错误】无法识别的固件格式（非 OFP/OZIP/OPS），请确认文件")
+            emit(tagline('error', "【错误】无法识别的固件格式（非 OFP/OZIP/OPS），请确认文件"))
             ok = False
     except Exception as e:
-        emit(f"【错误】解密失败：{e}")
+        emit(tagline('error', f"【错误】解密失败：{e}"))
         ok = False
     finally:
         try:
