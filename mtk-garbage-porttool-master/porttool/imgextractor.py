@@ -268,7 +268,6 @@ class Extractor(object):
                                 self.context.append('/%s %s' % (tmppath, con))
                 elif entry_inode.is_file:
                     src = entry_inode.open_read()
-                    wdone = None
                     total_size = int(getattr(entry_inode.inode, 'i_size', 0) or 0)
                     written = 0
                     last_report = 0
@@ -646,38 +645,60 @@ class Extractor(object):
         self.OUTPUT_IMAGE_FILE = out_target
     
     def fixmoto(self, input_file):
-        if os.path.exists(input_file) == False:
-            return
-        output_file=input_file + "_"
-        if os.path.exists(output_file) == True:
-            try:
-                os.remove(output_file)
-            except:
-                pass
-        with open(input_file, 'rb') as f:
-            data = f.read(500000)
-        moto = re.search(b'\x4d\x4f\x54\x4f', data)
-        if not moto:
-            return
-        result = []
-        for i in re.finditer(b'\x53\xEF', data):
-            result.append(i.start() - 1080)
+        """MOTO 结构修复（#39）：只在**副本**上操作，绝不删除/覆盖用户原镜像。
+
+        返回实际用于解包的镜像路径：
+          - 未检测到 MOTO 结构，或未定位到有效特征 → 原样返回 input_file（不做任何改动）；
+          - 命中特征 → 生成 ``<input_file>.motofix``（从特征偏移到文件末尾）并返回该路径，
+            用户原镜像保持不动。
+
+        旧实现无论是否找到特征都会 ``os.remove(input_file)``，失败还被 ``except: pass``
+        静默吞掉，导致底包镜像被删除或被替换成 15360 字节截断文件；本实现彻底去掉
+        删除与重命名，并对负索引/越界做了保护。
+        """
+        if not os.path.exists(input_file):
+            return input_file
+        try:
+            with open(input_file, 'rb') as f:
+                data = f.read(500000)
+        except OSError as e:
+            print(".....MOTO check skipped (%s)" % e)
+            return input_file
+        if not re.search(b'\x4d\x4f\x54\x4f', data):     # 'MOTO'
+            return input_file
         offset = 0
-        for i in result:
+        for m in re.finditer(b'\x53\xEF', data):
+            i = m.start() - 1080
+            # 越界保护：特征过于靠前（i<0）或超出已读数据（i>=len）时跳过，不再抛 IndexError
+            if i < 0 or i >= len(data):
+                continue
             if data[i] == 0:
                 offset = i
-                break        
-        if offset > 0:
-            with open(output_file, 'wb') as o, open(input_file, 'rb') as f:
-                data = f.seek(offset)
-                data = f.read(15360)
-                if data:
-                    devnull = o.write(data)
+                break
+        if offset <= 0:
+            print(".....MOTO structure found but no valid offset, keep original image")
+            return input_file
+        output_file = input_file + ".motofix"
         try:
-                os.remove(input_file)
-                os.rename(output_file, input_file)
-        except:
+            with open(input_file, 'rb') as f, open(output_file, 'wb') as o:
+                f.seek(offset)
+                # 旧实现只写 15360 字节（必然得到无法解包的残缺镜像），这里写完整剩余内容
+                while True:
+                    chunk = f.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    o.write(chunk)
+        except OSError as e:
+            print(".....MOTO fix failed (%s), keep original image" % e)
+            try:
+                if os.path.exists(output_file):
+                    os.remove(output_file)
+            except OSError:
                 pass
+            return input_file
+        print(".....MOTO structure fixed -> %s (original image untouched)"
+              % os.path.basename(output_file))
+        return output_file
 
     def __getTypeTarget(self, target):
         """
@@ -709,35 +730,56 @@ class Extractor(object):
             self.CONFING_DIR = sys.argv[2] + os.sep + 'config'
         else:
             self.CONFING_DIR = output_dir + os.sep + ".." + os.sep + 'config'        
+        _cleanup = []          # 需要在解包后清理的中间文件（绝不含用户原镜像）
         if target_type == 'simg':
             print(".....Convert %s to %s" % (os.path.basename(target), os.path.basename(target).replace(".img", ".raw.img")))
             self.__converSimgToImg(target)
-            with open(os.path.abspath(self.OUTPUT_IMAGE_FILE), 'rb') as f:
+            _simg_tmp = os.path.abspath(self.OUTPUT_IMAGE_FILE)
+            _cleanup.append(_simg_tmp)
+            with open(_simg_tmp, 'rb') as f:
                 data = f.read(500000)
-            moto = re.search(b'\x4d\x4f\x54\x4f', data)
-            if moto:
+            if re.search(b'\x4d\x4f\x54\x4f', data):
                 print(".....Finding MOTO structure! Fixing.....")
-                self.fixmoto(os.path.abspath(self.OUTPUT_IMAGE_FILE))
+                _fixed = self.fixmoto(_simg_tmp)
+                if _fixed != _simg_tmp:
+                    self.OUTPUT_IMAGE_FILE = _fixed
+                    _cleanup.append(_fixed)
             print(".....Extraction from %s to %s" % (os.path.basename(target), os.path.basename(self.EXTRACT_DIR)))
-            self.__ext4extractor()
-            print(".....Done! All extraction in %s" % (os.path.basename(self.EXTRACT_DIR)))
-            # 清理 sparse 转换生成的中间 raw 镜像（与源镜像同级，避免残留）
-            _intermediate = os.path.abspath(self.OUTPUT_IMAGE_FILE)
-            if _intermediate != os.path.abspath(target) and os.path.exists(_intermediate):
-                try:
-                    os.remove(_intermediate)
-                except Exception:
-                    pass
+            try:
+                self.__ext4extractor()
+                print(".....Done! All extraction in %s" % (os.path.basename(self.EXTRACT_DIR)))
+            finally:
+                # 清理 sparse 转换产物与 MOTO 修复副本（与源镜像同级，避免残留）；用户原镜像不动
+                for _tmp in _cleanup:
+                    if _tmp == os.path.abspath(target) or not os.path.exists(_tmp):
+                        continue
+                    try:
+                        os.remove(_tmp)
+                    except OSError:
+                        pass
         if target_type == 'img':
-            with open(os.path.abspath(self.OUTPUT_IMAGE_FILE), 'rb') as f:
+            _src = os.path.abspath(self.OUTPUT_IMAGE_FILE)
+            with open(_src, 'rb') as f:
                 data = f.read(500000)
-            moto = re.search(b'\x4d\x4f\x54\x4f', data)
-            if moto:
+            if re.search(b'\x4d\x4f\x54\x4f', data):
                 print(".....Finding MOTO structure! Fixing.....")
-                self.fixmoto(os.path.abspath(self.OUTPUT_IMAGE_FILE))
+                _fixed = self.fixmoto(_src)
+                if _fixed != _src:
+                    self.OUTPUT_IMAGE_FILE = _fixed
+                    _cleanup.append(_fixed)
             print(".....Extraction from %s to %s" % (os.path.basename(target), os.path.basename(self.EXTRACT_DIR)))
-            self.__ext4extractor()
-            print(".....Done! All extraction in %s" % (os.path.basename(self.EXTRACT_DIR)))
+            try:
+                self.__ext4extractor()
+                print(".....Done! All extraction in %s" % (os.path.basename(self.EXTRACT_DIR)))
+            finally:
+                # 仅清理 MOTO 修复副本；用户原镜像（OUTPUT_IMAGE_FILE 初值即 target）绝不动
+                for _tmp in _cleanup:
+                    if _tmp == os.path.abspath(target) or not os.path.exists(_tmp):
+                        continue
+                    try:
+                        os.remove(_tmp)
+                    except OSError:
+                        pass
 
 if __name__ == '__main__':
     if sys.argv.__len__() == 3:

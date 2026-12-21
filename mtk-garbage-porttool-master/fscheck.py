@@ -5,7 +5,7 @@
 3. 文件/目录实际引用的数据块在块位图中标记为使用
 4. 目录项 file_type 与 inode 类型一致
 """
-import sys, struct, ctypes
+import sys, ctypes
 from porttool.ext4 import Volume, InodeType, ext4_inode, ext4_extent, ext4_extent_idx, ext4_extent_header
 from porttool.symlink_fix import verify_gd_checksums, MARKER
 
@@ -77,7 +77,6 @@ count_files = 0
 
 def walk(inode, path):
     global count_files
-    ino = inode.inode
     # inode 是否在位图
     if not inode_bitmap_bit(inode.inode_idx):
         errors.append('inode %d (%s) 不在 inode bitmap' % (inode.inode_idx, path))

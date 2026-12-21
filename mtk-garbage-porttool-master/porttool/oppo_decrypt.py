@@ -26,7 +26,7 @@ import sys
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from struct import pack, unpack
+from struct import unpack
 
 from . import pyaes
 from .logtag import tagline
@@ -401,25 +401,6 @@ def _qc_find_pagesize(rf, filesize):
         if len(raw) == 4 and unpack('<I', raw)[0] == 0x7CEF:
             return page
     return 0
-
-
-def _probe_ofp_layout(path):
-    """只按文件结构探测可确认的 OFP 变体；无法确认时返回 None。"""
-    try:
-        filesize = os.path.getsize(path)
-        with open(path, 'rb') as f:
-            if f.read(2) == b'PK':
-                return 'ofp_qc_zip'
-            if _qc_find_pagesize(f, filesize):
-                return 'ofp_qc'
-    except OSError:
-        pass
-    return None
-
-
-def detect_ofp_variant(path):
-    """只读探测 .ofp 变体：ofp_qc_zip / ofp_qc / ofp_mtk。"""
-    return _probe_ofp_layout(path) or 'ofp_mtk'
 
 
 def _qc_read_xml(rf, filesize, pagesize, key, iv):
@@ -871,10 +852,9 @@ def _ozip_decryptfile2(key, rfilename, wfilename):
 
 def _ozip_mode2(filename, workdir, emit):
     """CPH1803 / CPH1909 类：zip 内文件按 OPPOENCRYPT! 块链加密。"""
-    import stat
     temp = os.path.join(workdir, "temp")
     outzip = os.path.join(workdir, os.path.basename(filename)[:-5] + ".zip")
-    with open(filename, 'rb') as fr:
+    with open(filename, 'rb'):
         with zipfile.ZipFile(filename, 'r') as zipObj:
             if os.path.exists(temp):
                 _rmrf(temp)
@@ -1001,9 +981,13 @@ def _ozip(filename, workdir, emit):
                 clist = []
                 try:
                     zo.extract('oppo_metadata', outpath)
-                    with open(os.path.join(outpath, 'oppo_metadata')) as rt:
-                        for line in rt:
-                            clist.append(line[:-1])
+                    # #43-3：显式按 UTF-8 解码。清单里出现中文/省略号等非 ASCII 字节时，
+                    # 中文 Windows 的 locale 编码（cp936）会抛 UnicodeDecodeError，被下面的
+                    # except 吞掉后误判为"未找到 oppo_metadata"，直接走错 mode2 分支。
+                    with open(os.path.join(outpath, 'oppo_metadata'), 'rb') as rt:
+                        raw_meta = rt.read()
+                    for line in raw_meta.decode('utf-8', errors='replace').splitlines():
+                        clist.append(line)
                 except Exception:
                     emit(tagline('warn', "  - 未找到 oppo_metadata，按 mode2 处理 ..."))
                     return _ozip_mode2(filename, workdir, emit)
@@ -1401,7 +1385,10 @@ def _convert_to_img(outdir, emit):
         img = os.path.join(outdir, f'{part}.img')
         if os.path.isfile(br):
             emit(f"【格式转换】检测到 {part}.new.dat.br，解压为 {part}.new.dat ...")
-            if not os.path.isfile(dat):
+            if os.path.isfile(dat):
+                # #43-4：原先无条件打印"解压完成"，已存在 .dat 而跳过解压时会误导用户
+                emit(f"【提示】{part}.new.dat 已存在，跳过解压")
+            else:
                 try:
                     brotli.brotli_decompress(br, dat, emit)
                 except brotli.BrotliUnavailable as e:
@@ -1413,7 +1400,12 @@ def _convert_to_img(outdir, emit):
                     emit(tagline('error', f"【错误】brotli 解压失败：{e}"))
                     ok = False
                     continue
-            emit(f"【解压完成】{part}.new.dat 已生成")
+                # 解压成功后再校验产物，避免半截 .dat 被送进 sdat2img
+                if not os.path.isfile(dat) or os.path.getsize(dat) == 0:
+                    emit(tagline('error', f"【错误】{part}.new.dat 解压产物为空或缺失，已中止转换"))
+                    ok = False
+                    continue
+                emit(f"【解压完成】{part}.new.dat 已生成")
         if os.path.isfile(dat) and os.path.isfile(tlist):
             emit(f"【格式转换】{part}.new.dat → {part}.img ...")
             try:

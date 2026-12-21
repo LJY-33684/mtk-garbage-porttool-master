@@ -63,9 +63,12 @@ def _probe():
             continue
         # 冒烟验证：命令确实能执行（避免 PATH 里是同名垃圾）
         try:
+            # #43-5：显式指定编码并容错；解码失败时 stdout/stderr 可能为 None，不能直接拼接
             r = subprocess.run([cand, '--version'], capture_output=True,
-                               timeout=10, text=True)
-            if r.returncode == 0 or 'brotli' in (r.stdout + r.stderr).lower():
+                               timeout=10, text=True,
+                               encoding='utf-8', errors='replace')
+            _probe_out = (r.stdout or '') + (r.stderr or '')
+            if r.returncode == 0 or 'brotli' in _probe_out.lower():
                 _BIN = cand
                 _BACKEND_NAME = 'bundle-cmd' if cand == _TOOL_BIN else 'system-cmd'
                 return
@@ -115,6 +118,24 @@ def is_available():
 
 
 # ---- 解压 ----------------------------------------------------------
+def _safe_remove(path):
+    """删除可能残留的半截产物，删除失败不抛异常（避免掩盖真正的错误）。"""
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _commit(tmp_path, dst_path):
+    """把临时文件原子替换成目标文件；替换失败时清理临时文件并抛错。"""
+    try:
+        os.replace(tmp_path, dst_path)
+    except OSError as e:
+        _safe_remove(tmp_path)
+        raise RuntimeError(f"brotli 解压结果写入失败：{e}")
+
+
 def brotli_decompress(src_path, dst_path, emit=None):
     """把 .br 文件解压到目标文件。
     src_path / dst_path：绝对或相对路径。
@@ -131,34 +152,45 @@ def brotli_decompress(src_path, dst_path, emit=None):
             "请确认这些文件未被删除或损坏。Linux 也可另行 apt/dnf install brotli 或 pip install brotli 作为后备。"
             "（仅 Android 9+ 固件的 new.dat.br 需要，老固件不受影响）")
     os.makedirs(os.path.dirname(os.path.abspath(dst_path)) or '.', exist_ok=True)
+    # #46-3：先写临时文件、校验完整后再原子替换目标文件。解压被超时或强制中断（被杀）时，
+    #        目标路径不会留下半截产物——否则下次运行会被 oppo_decrypt 当成"已解压"直接跳过。
+    tmp_path = dst_path + '.part'
+    for _stale in (tmp_path, dst_path):
+        _safe_remove(_stale)
     if _BIN:
         if _BACKEND_NAME == 'bundle-cmd':
             emit("【解压】使用工具自带 brotli 命令解压 %s ..." % os.path.basename(src_path))
         else:
             emit(f"【解压】使用系统 brotli 命令解压 {os.path.basename(src_path)} ...")
-        r = subprocess.run([_BIN, '-d', '-f', '-o', dst_path, src_path],
+        r = subprocess.run([_BIN, '-d', '-f', '-o', tmp_path, src_path],
                            capture_output=True, timeout=3600)
         if r.returncode != 0:
+            # 失败时清理可能残留的半截产物，避免后续流程当成有效 .new.dat
+            _safe_remove(tmp_path)
             raise RuntimeError(
                 f"brotli 解压失败（exit {r.returncode}）："
                 f"{r.stderr.decode('utf-8', errors='replace').strip()}")
+        _commit(tmp_path, dst_path)
         return
     emit(f"【解压】使用内置/系统 brotli 库（{_BACKEND_NAME}）解压 {os.path.basename(src_path)} ...")
     # #94：流式解压（Decompressor.process 增量），避免 GB 级 .br 整文件读入内存
     decompressor = getattr(_MOD, 'Decompressor', None)
     if decompressor is None:
-        # 罕见：库仅一次性 decompress、无流式 API → 回退整文件（保留可用性）
+        # 罕见：库仅一次性 decompress、无流式 API → 回退整文件（保留可用性）。
+        # 注意：一次性 API 无法判定流是否完整（无 is_finished），截断输入可能静默返回半截数据。
         try:
             with open(src_path, 'rb') as f:
                 data = _MOD.decompress(f.read())
-            with open(dst_path, 'wb') as f:
+            with open(tmp_path, 'wb') as f:
                 f.write(data)
         except Exception as e:
+            _safe_remove(tmp_path)
             raise RuntimeError(f"brotli 库解压失败：{e}")
+        _commit(tmp_path, dst_path)
         return
     try:
         d = decompressor()
-        with open(src_path, 'rb') as fin, open(dst_path, 'wb') as fout:
+        with open(src_path, 'rb') as fin, open(tmp_path, 'wb') as fout:
             while True:
                 chunk = fin.read(1 << 20)
                 if not chunk:
@@ -169,7 +201,16 @@ def brotli_decompress(src_path, dst_path, emit=None):
         if finish:
             tail = finish()
             if tail:
-                with open(dst_path, 'ab') as fout:
+                with open(tmp_path, 'ab') as fout:
                     fout.write(tail)
+        # #43-4：截断/损坏的 .br 流不会抛异常，只会静默产出半截数据（实测截断一半仅产出
+        # 2.3% 内容且无报错），必须显式校验流是否完整结束；否则残缺 .new.dat 会被送进
+        # sdat2img，并被上层误报为"解压完成"。
+        is_finished = getattr(d, 'is_finished', None)
+        if callable(is_finished) and not is_finished():
+            raise RuntimeError("brotli 压缩流不完整（.br 被截断或损坏），已中止解压")
     except Exception as e:
+        # 失败时清理半截产物，避免残留文件被后续流程当成有效 .new.dat
+        _safe_remove(tmp_path)
         raise RuntimeError(f"brotli 库解压失败：{e}")
+    _commit(tmp_path, dst_path)

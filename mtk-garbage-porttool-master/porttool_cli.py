@@ -28,7 +28,6 @@ MTK 低端机移植工具 —— 命令行桥接入口 (CLI Bridge)
 """
 import sys
 import os
-import json
 import argparse
 import copy
 import subprocess

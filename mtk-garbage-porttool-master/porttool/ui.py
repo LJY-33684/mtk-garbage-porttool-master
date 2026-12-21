@@ -15,7 +15,6 @@ from tkinter import (
     Text,
     PhotoImage,
     Label,
-    END,
     WORD,
 )
 from tkinter.filedialog import askopenfilename as _tk_askopenfilename, askdirectory as _tk_askdirectory
@@ -35,6 +34,7 @@ from .update import (
     download_update,
     stage_update,
     launch_update_installer,
+    discard_update_files,
 )
 
 # 原生文件对话框存活计数：日志区的悬停聚焦不能在此期间抢焦点，
@@ -1656,7 +1656,6 @@ class MyUI(ttk.Labelframe):
             download_update(download_url, zip_path, progress=on_progress, expected_sha256=sha256)
             self._enqueue_main(lambda: self._self_update_progress(btn, 100, "校验中..."))
             stage_root = stage_update(zip_path)
-            launch_update_installer(stage_root, zip_path)
         except Exception as e:
             err = str(e)
             try:
@@ -1666,7 +1665,9 @@ class MyUI(ttk.Labelframe):
                 pass
             self._enqueue_main(lambda: self._self_update_failed(win, btn, err))
             return
-        self._enqueue_main(lambda: self._self_update_ready(win))
+        # #40：替换脚本改到用户确认之后才启动（原先在后台线程里先启动脚本、再弹提示框，
+        # 用户把提示框停留超过约 3 秒时，robocopy 会在程序仍运行时覆盖程序目录）
+        self._enqueue_main(lambda: self._self_update_ready(win, btn, stage_root, zip_path))
 
     def _self_update_progress(self, btn, pct, text=None):
         try:
@@ -1683,12 +1684,36 @@ class MyUI(ttk.Labelframe):
             pass
         messagebox.showerror("自动更新失败", f"更新失败：{err}\n\n可点击“前往下载”手动下载。", parent=win)
 
-    def _self_update_ready(self, win):
-        messagebox.showinfo(
+    def _self_update_ready(self, win, btn, stage_root, zip_path):
+        """主线程：更新包已就绪。先让用户确认，确认后才启动替换脚本并退出（#40）。"""
+        if not messagebox.askyesno(
             "更新已就绪",
-            "更新包已下载并校验通过。程序将退出，自动替换文件后重新启动。",
+            "更新包已下载并校验通过。\n\n"
+            "现在退出程序并自动替换文件吗？\n"
+            "（选“否”将放弃本次更新，并清理已下载的更新文件）",
             parent=win,
-        )
+        ):
+            # #45：选“否”不再留下几十 MB 的更新包与解压目录
+            discard_update_files(stage_root, zip_path)
+            try:
+                if btn.winfo_exists():
+                    btn.config(text="下载并安装", state="normal")
+            except Exception:
+                pass
+            return
+        try:
+            # 替换脚本会先等本进程（PID）真正退出，再覆盖程序目录
+            launch_update_installer(stage_root, zip_path, wait_pid=os.getpid())
+        except Exception as e:
+            messagebox.showerror("自动更新失败", f"启动更新失败：{e}", parent=win)
+            # 替换脚本没起来，这些文件不会再被用到，一并清理
+            discard_update_files(stage_root, zip_path)
+            try:
+                if btn.winfo_exists():
+                    btn.config(text="下载并安装", state="normal")
+            except Exception:
+                pass
+            return
         try:
             win.grab_release()
             win.destroy()

@@ -7,7 +7,7 @@ import sys
 import struct
 import hashlib
 import io
-from stat import *
+from stat import S_IMODE, S_ISLNK, S_ISDIR, S_ISREG, S_IFREG, S_IFDIR, S_IFLNK
 import shutil
 from gzip import GzipFile
 
@@ -150,7 +150,8 @@ def parse_bootimg(bootimg):
     _data = bootimg.read()
     _android_pos = _data.find(b'ANDROID!')
     if _android_pos == -1:
-        raise ValueError('Could not find ANDROID! magic in boot.img')
+        # #46-1：原先中文+英文各说一遍，叠加 utils.py 的提示共三遍，这里只留一句
+        raise ValueError('这不是有效的 boot.img / recovery.img：未找到 ANDROID! 魔数')
     if _android_pos != 0:
         sys.stderr.write('Found ANDROID! at offset 0x%x, skipping %d bytes.\n' % (_android_pos, _android_pos))
         bootimg.seek(_android_pos, 0)
@@ -169,7 +170,6 @@ def parse_bootimg(bootimg):
 
     # hdr[9]/hdr[10] 在 boot header v1+（Android 8+）中是 header_version / os_version
     header_version = dt_size
-    os_version = zero
     if ramdisk_size == 0:
         if header_version >= 1:
             # Android 8+ system-as-root：boot 无 ramdisk 属正常，设备以 /system 为根
@@ -184,7 +184,7 @@ def parse_bootimg(bootimg):
                              '若目标设备运行 Android 7 及以下，移植产物将无 ramdisk，可能无法开机。\n')
 
     base = kernel_addr - 0x00008000
-    assert magic.decode('latin') == 'ANDROID!', 'invald bootimg'
+    assert magic.decode('latin') == 'ANDROID!', 'boot 头魔数校验失败（invald bootimg）'
     if not base == ramdisk_addr - 0x01000000:
         sys.stderr.write('found nonstandard ramdisk_addr\n')
     if not base == second_addr - 0x00f00000:
@@ -510,7 +510,7 @@ def parse_bootinfo(bootinfo):
 #''' parse bootinfo for repack bootimg.
 #    bootinfo: file object
 #'''
-    global base, ramdisk_addr, second_addr, tags_addr, name, cmdline, page_size, padding_size
+    # 各字段由下面的 set_* 闭包各自声明 global 赋值，此处无需（也不应）重复声明
     def set_base(addr):
         global base
         if base is None:

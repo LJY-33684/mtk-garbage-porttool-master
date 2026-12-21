@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import webbrowser
 import zipfile
 from pathlib import Path
@@ -269,6 +270,34 @@ def _update_backup_marker(backup_root):
     return Path(str(backup_root) + UPDATE_BACKUP_MARKER_SUFFIX)
 
 
+def _force_rmtree(path):
+    """尽量彻底删除目录：遇到只读/属性异常文件时先清属性再重试。
+
+    返回 True 表示目录已不存在。旧实现用 ``rmtree(ignore_errors=True)``，只读残留
+    会让后续 ``copytree`` 抛 FileExistsError（#43-2），导致每次更新都在同一处失败。
+    """
+    def _onexc(func, target, _exc):
+        try:
+            os.chmod(target, 0o700)
+        except OSError:
+            pass
+        try:
+            func(target)
+        except OSError:
+            pass
+
+    try:
+        shutil.rmtree(path, onexc=_onexc)            # Python 3.12+
+    except TypeError:
+        try:
+            shutil.rmtree(path, onerror=_onexc)      # Python 3.10 / 3.11
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return not os.path.exists(path)
+
+
 def prepare_update_backup(app_root, backup_root):
     """备份程序目录，但跳过可再生成的运行时产物。
 
@@ -280,6 +309,9 @@ def prepare_update_backup(app_root, backup_root):
     备份完成后写一个同级 ``<backup>.complete`` 标记，供替换脚本判断备份
     是否完整。标记只在 ``copytree`` 成功返回后写入；复制中途失败时不会留下
     标记，脚本即使被误启动也会拒绝覆盖。
+
+    返回**实际使用**的备份目录（Path）。旧备份删不干净（只读残留 / 被占用）时
+    改用带时间戳的新目录名，不再硬撞同一个路径（#43-2）。
     """
     app_root = Path(app_root)
     backup_root = Path(backup_root)
@@ -288,8 +320,9 @@ def prepare_update_backup(app_root, backup_root):
         marker.unlink()
     except FileNotFoundError:
         pass
-    if backup_root.exists():
-        shutil.rmtree(backup_root, ignore_errors=True)
+    if backup_root.exists() and not _force_rmtree(backup_root):
+        backup_root = Path("%s.%s" % (backup_root, time.strftime("%Y%m%d-%H%M%S")))
+        marker = _update_backup_marker(backup_root)
     shutil.copytree(
         app_root,
         backup_root,
@@ -297,21 +330,80 @@ def prepare_update_backup(app_root, backup_root):
         ignore=shutil.ignore_patterns(*UPDATE_BACKUP_IGNORE),
     )
     marker.write_text(UPDATE_BACKUP_MARKER_CONTENT, encoding="utf-8")
+    return backup_root
 
 
-def launch_update_installer(stage_root, zip_path=None):
+def discard_update_files(stage_root, zip_path=None):
+    """用户放弃更新（或替换脚本没能启动）时，清理已下载的更新包与解压暂存目录。
+
+    旧实现选“否”只恢复按钮，几十 MB 的更新包和解压目录会一直留在临时目录里，
+    而提示文字却写着“保留已下载的更新包”，与实际不符（#45）。这里统一清理，
+    清理失败不抛异常：它只负责释放空间，不能影响界面恢复可用。
+    """
+    if zip_path:
+        try:
+            if os.path.isfile(zip_path):
+                os.remove(zip_path)
+        except OSError:
+            pass
+    if stage_root:
+        try:
+            if os.path.isdir(stage_root):
+                _force_rmtree(stage_root)
+        except Exception:
+            pass
+
+
+def launch_update_installer(stage_root, zip_path=None, wait_pid=None):
     """生成并在后台启动替换脚本；调用方应立即退出程序。
 
     替换前先把当前程序目录备份到同级 ``<app>.backup``；复制失败时
     用备份回滚，避免“新 .py + 旧 .pyd”的半覆盖状态。备份阶段已跳过
     ``out/`` 等运行时产物；复制成功后再删除更新 zip 与解压暂存目录。
-    脚本会等待 3 秒，给当前进程退出留出时间。
+
+    wait_pid：当前进程 PID。给出时脚本轮询等待该进程真正退出（最长约 60 秒）
+    后再覆盖，避免“更新已就绪”提示框还开着、程序仍在运行时就被 robocopy 覆盖
+    （#40）；未给出时退回固定等待。失败时 Windows 端用记事本弹出错误日志，
+    不再只有静默的 %TEMP% 日志。
     """
     app_root = Path(__file__).resolve().parent.parent
     stage_root = Path(stage_root)
-    backup_root = Path(str(app_root) + ".backup")
-    prepare_update_backup(app_root, backup_root)
+    backup_root = prepare_update_backup(app_root, Path(str(app_root) + ".backup"))
     zip_path = str(zip_path) if zip_path else ""
+    if wait_pid:
+        wait_block = (
+            'set "WAITPID=%d"\n' % int(wait_pid)
+            + 'set /a _tries=0\n'
+            + ':waitloop\n'
+            + '"%SystemRoot%\\System32\\tasklist.exe" /FI "PID eq %WAITPID%" 2>nul'
+              ' | "%SystemRoot%\\System32\\find.exe" "%WAITPID%" >nul\n'
+            + 'if errorlevel 1 goto waited\n'
+            + 'set /a _tries+=1\n'
+            + 'if %_tries% GEQ 60 goto waited\n'
+            + '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul\n'
+            + 'goto waitloop\n'
+            + ':waited\n'
+            + '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul\n'
+        )
+        sh_wait_block = (
+            'WAITPID="%d"\n' % int(wait_pid)
+            + 'i=0\n'
+            + 'while [ "$i" -lt 60 ]; do\n'
+            + '  if ! kill -0 "$WAITPID" 2>/dev/null; then break; fi\n'
+            + '  # #46-2：旧进程已退出但未被父进程回收（僵尸）时 kill -0 仍返回成功，\n'
+            + '  #        原本会白等满 60 秒；这里读 /proc/<pid>/stat 的状态字段，Z 视为已退出。\n'
+            + '  if [ -r "/proc/$WAITPID/stat" ]; then\n'
+            + '    _st=$(sed -e "s/^.*) //" "/proc/$WAITPID/stat" 2>/dev/null | cut -d" " -f1 || true)\n'
+            + '    if [ "$_st" = "Z" ]; then break; fi\n'
+            + '  fi\n'
+            + '  sleep 1\n'
+            + '  i=$((i+1))\n'
+            + 'done\n'
+            + 'sleep 1\n'
+        )
+    else:
+        wait_block = '"%SystemRoot%\\System32\\ping.exe" -n 4 127.0.0.1 >nul\n'
+        sh_wait_block = 'sleep 3\n'
     if os.name == "nt":
         script = Path(tempfile.gettempdir()) / "mtk_porttool_apply_update.bat"
         script.write_text(
@@ -322,13 +414,15 @@ def launch_update_installer(stage_root, zip_path=None):
             f'set "BACKUP={backup_root}"\n'
             'set "BACKUP_MARKER=%BACKUP%.complete"\n'
             f'set "ZIP={zip_path}"\n'
-            '"%SystemRoot%\\System32\\ping.exe" -n 4 127.0.0.1 >nul\n'
+            + wait_block +
             'if not exist "%BACKUP_MARKER%" (\n'
             '  echo [ERROR] backup incomplete before update > "%TEMP%\\mtk_porttool_update_error.log"\n'
+            '  call :fail\n'
             '  exit /b 1\n'
             ')\n'
             'if not exist "%BACKUP%\\main.py" (\n'
             '  echo [ERROR] backup main.py missing before update > "%TEMP%\\mtk_porttool_update_error.log"\n'
+            '  call :fail\n'
             '  exit /b 1\n'
             ')\n'
             'if exist "%DST%\\configs.json" copy /y "%DST%\\configs.json" "%DST%\\configs.json.bak" >nul\n'
@@ -341,11 +435,17 @@ def launch_update_installer(stage_root, zip_path=None):
             '  ) else (\n'
             '    echo [INFO] rolled back to "%BACKUP%" >> "%TEMP%\\mtk_porttool_update_error.log"\n'
             '  )\n'
+            '  call :fail\n'
             '  exit /b 1\n'
             ')\n'
             'if exist "%SRC%" rmdir /s /q "%SRC%"\n'
             'if exist "%ZIP%" del /f /q "%ZIP%"\n'
             'start "" cmd /c ""%DST%\\run.bat""\n'
+            'exit /b 0\n'
+            '\n'
+            ':fail\n'
+            'rem #40：失败不再静默——用记事本弹出错误日志，用户能立刻看到\n'
+            'start "" notepad.exe "%TEMP%\\mtk_porttool_update_error.log"\n'
             'exit /b 0\n',
             encoding="utf-8",
             newline="\r\n",
@@ -366,24 +466,25 @@ def launch_update_installer(stage_root, zip_path=None):
         script.write_text(
             "#!/bin/sh\n"
             "set -eu\n"
-            "sleep 3\n"
+            'LOG="${TMPDIR:-/tmp}/mtk_porttool_update_error.log"\n'
+            + sh_wait_block +
             f'BACKUP="{backup_root}"\n'
             f'APP="{app_root}"\n'
             f'STAGE="{stage_root}"\n'
             'if [ ! -f "$BACKUP.complete" ]; then\n'
-            '  echo "[ERROR] backup incomplete before update" >&2\n'
+            '  echo "[ERROR] backup incomplete before update" | tee -a "$LOG" >&2\n'
             '  exit 1\n'
             'fi\n'
             'if [ ! -f "$BACKUP/main.py" ]; then\n'
-            '  echo "[ERROR] backup main.py missing before update" >&2\n'
+            '  echo "[ERROR] backup main.py missing before update" | tee -a "$LOG" >&2\n'
             '  exit 1\n'
             'fi\n'
             'if [ -f "$APP/configs.json" ]; then\n'
             '  cp -a "$APP/configs.json" "$APP/configs.json.bak"\n'
             'fi\n'
             'if ! cp -a "$STAGE"/. "$APP"/; then\n'
-            '  echo "[ERROR] update copy failed; rolling back from $BACKUP" >&2\n'
-            '  cp -a "$BACKUP"/. "$APP"/ || echo "[ERROR] rollback failed; backup kept at $BACKUP" >&2\n'
+            '  echo "[ERROR] update copy failed; rolling back from $BACKUP" | tee -a "$LOG" >&2\n'
+            '  cp -a "$BACKUP"/. "$APP"/ || echo "[ERROR] rollback failed; backup kept at $BACKUP" | tee -a "$LOG" >&2\n'
             '  exit 1\n'
             'fi\n'
             f'rm -rf "{stage_root}"\n'

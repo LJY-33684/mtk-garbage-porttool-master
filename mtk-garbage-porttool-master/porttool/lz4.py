@@ -87,7 +87,6 @@ def decompress_block(data, out=None):
     own = out is None
     if own:
         out = bytearray()
-    start = len(out)
     i = 0
     n = len(data)
     while i < n:

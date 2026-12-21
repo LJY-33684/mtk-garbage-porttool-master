@@ -16,7 +16,6 @@ app 内 jni so 等）全部变成 34~76 字节的文本文件，刷入后系统�
   - 块位图 / 组描述符 / 超级块：释放的块标记为空闲并回写统计
 镜像为 make_ext4fs 生成的 raw ext4（无 metadata_csum），无需重算校验和。
 """
-import io
 import struct
 import ctypes
 import os
@@ -498,7 +497,6 @@ def verify_image_integrity(img_path, log=None):
         return bitmap_bit(v.group_descriptors[g].bg_block_bitmap, idx)
 
     def walk(inode, path):
-        ino = inode.inode
         # 2. inode bitmap
         if not inode_bitmap_bit(inode.inode_idx):
             errors.append('inode %d (%s) 未在 inode bitmap 中标记' % (inode.inode_idx, path))
