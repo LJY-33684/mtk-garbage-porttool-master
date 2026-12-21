@@ -1,6 +1,6 @@
 # MTK低端机ROM移植工具 / MTK Low-End Device ROM Porting Tool
 
-> 当前版本 / Current version：**1.3.7.045**
+> 当前版本 / Current version：**1.3.7.063**
 
 > **仓库地址 / Repository：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -375,6 +375,13 @@ This tool is intended only for technical learning and exchange regarding ROM por
 <a name="recent-updates"></a>
 ## 近期更新 / Recent Updates
 
+- **1.3.7.063**（累积修补：镜像修复安全 + 自更新确认流程 + 三处流程小修 / cumulative fixes: safer image repair, self-update confirmation flow, three workflow fixes）
+  - **镜像修复 / Image repair（#39）**：`fixmoto` 只在副本上操作，没有有效特征或偏移越界时原样返回，不再删除或截断用户底包；命中特征时从偏移处完整写到文件末尾（旧实现只写 15,360 字节，产物无法解包）；失败回落原镜像并清理临时产物。
+  - **自更新 / Self-update（#40、#43-2、#45）**：下载校验完先弹确认框，选「是」才启动替换脚本并退出，脚本等旧进程真正退出后再覆盖；选「否」或启动失败时清理更新包与解压目录；旧备份目录删不干净时先强制清理，仍不行就改用带时间戳的新目录名。
+  - **显示与其它 / Display & others（#44、#42、#43、#41）**：修正 9 处格式说明符，容量与进度恢复 `27.1 MB`、`512.0/2048.0 MB` 的显示；大镜像改为 4 MB 分块复制（256 MB 复制内存峰值约 8.3 MB）；`oppo_metadata` 显式 UTF-8 解码、brotli 流完整性校验与探测编码容错；手册版本号以 `--version` 为准；清理重复定义、未使用的变量与导入、190 处无占位符 f-string 前缀。
+  - **流程小修 / Workflow fixes（#46）**：非启动镜像只提示一句中文；Linux 替换脚本按僵尸状态（Z）判定，不再白等约 60 秒；brotli 解压改为 `.part` 临时文件 + 原子替换。
+  - **实证 / Validation**：本版专项 27/27、回归 23/23；全量 `py_compile` 与 `pyflakes` 干净；`porttool_cli.py --version` 输出 `1.3.7.063`
+  - **版本号 / Versioning**：045 + 18 个修补模块（055 的 10 + 059 的 4 + 063 的 4）→ `1.3.7.063`
 - **1.3.7.045**（裸 print 空行回归修复 / bare-print blank line regression fix）
   - **问题 / Problem**：#36 修复后，两处不带参数的 `print(file=...)`（`ui.py:840`【OPPO解密】分隔、`utils.py:3150`【开始移植】分隔）不再生效——裸 `print` 只写一个换行，与带文字 `print` 收尾时写的换行在 `write` 层面完全一样，被「行结束符丢弃」逻辑误杀，分段标题前少一个空行
   - **方案 / Approach**：按「意图写在来源处、接收端不做猜测」处理，把两处改成 `print('', file=...)`；`LogLabel` 逻辑一行不动，#36 已验证的行为保持不变。`porttool_cli.py:227/264` 的裸 `print` 走 `TeeLog`（`write` 没有 `end` 参数），不受影响，未改
