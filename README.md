@@ -1,6 +1,6 @@
 # MTK低端机ROM移植工具 / MTK Low-End Device ROM Porting Tool
 
-> 当前版本 / Current version：**1.3.7.063**
+> 当前版本 / Current version：**1.3.7.068**
 
 > **仓库地址 / Repository：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -375,6 +375,14 @@ This tool is intended only for technical learning and exchange regarding ROM por
 <a name="recent-updates"></a>
 ## 近期更新 / Recent Updates
 
+- **1.3.7.068**（p 系列修补：LK 备份归属加固 + 6582 相机组 + libcameracustom 单选项 / p-series fixes: LK backup ownership hardening, camera group for 6582, standalone libcameracustom option）
+  - **LK 去警告 / LK patching（#49、#50）**：备份/补丁产物写入 `.meta.json` 归属元数据；「校验」「还原」只使用属于当前镜像的备份与产物，别家同名备份拒绝并跳过；输出目录按固件目录区分 `out/<日期-时间>-<6位目录指纹>/`，同名备份另存 `_2`、`_3`…；关闭「补丁 A」不再误报反汇编不符。
+  - **归属校验加固 / Ownership hardening（#53、#54）**：归属判定增加内容 MD5 比对，同路径换镜像后旧备份不认领；原地覆盖/再打补丁无论是否开自动备份、跨会话都跨目录认领旧备份并补记补丁后 MD5（列表去重）；找不到原镜像备份时不再把已打补丁镜像当原镜像备份；只读校验/还原不建空 `out/` 目录。
+  - **转换报错进界面 / Conversion errors（#52）**：`system.new.dat` 转换失败原因（清单格式错误、不支持命令、空清单等）显示在界面日志，清理半成品，CLI 退出码不变。
+  - **相机项 / Camera options**：6582 两方案（kernel-3.4.67、kernel-3.4.5）补 `replace.camera` 14 项；新增 `replace_cameracustom`（`libcameracustom.so`）单文件选项，实测相机偏绿只换该库即可，已收录于 5 个带相机方案；不含 `etc/camera` 数据。
+  - **文案与手册 / Wording & docs**：音频 HAL 选项改为「设备外放/录音无声可优先尝试此条目」；`TASK_UI_SHELL.md` 同步相机项、LK 输出与归属约定。
+  - **实证 / Validation**：本版新增/回归 49+42+64 项全过（`test_53_fix.py` / `test_54_fix.py` / `test_round.py`）；`compileall` 通过；`porttool_cli.py --version` 输出 `1.3.7.068`
+  - **版本号 / Versioning**：063 + 5 个修补模块（`LKPatch.py` / `sdat2img.py` / `utils.py` / `ui.py` / 配置条目）→ `1.3.7.068`
 - **1.3.7.063**（累积修补：镜像修复安全 + 自更新确认流程 + 三处流程小修 / cumulative fixes: safer image repair, self-update confirmation flow, three workflow fixes）
   - **镜像修复 / Image repair（#39）**：`fixmoto` 只在副本上操作，没有有效特征或偏移越界时原样返回，不再删除或截断用户底包；命中特征时从偏移处完整写到文件末尾（旧实现只写 15,360 字节，产物无法解包）；失败回落原镜像并清理临时产物。
   - **自更新 / Self-update（#40、#43-2、#45）**：下载校验完先弹确认框，选「是」才启动替换脚本并退出，脚本等旧进程真正退出后再覆盖；选「否」或启动失败时清理更新包与解压目录；旧备份目录删不干净时先强制清理，仍不行就改用带时间戳的新目录名。

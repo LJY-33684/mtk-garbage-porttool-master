@@ -295,21 +295,172 @@ def disasm_patch(data: bytes, offset: int, count: int = 5) -> List[str]:
 LK_NAMES = ['lk.img', 'lk2.img', 'lk.bin', 'lk2.bin',
             'lk_a.img', 'lk_b.img', 'lk_a.bin', 'lk_b.bin']
 
-# 本次输出目录：out/<时间戳>/（点击"打补丁"时生成并固定，同一批 lk/lk2 输出到同一目录）
-_OUT_TS = None
+# 本次输出目录：out/<时间戳>-<固件目录指纹>/（按固件目录分别生成并缓存；
+# 同一次运行换固件目录会得到各自独立的输出目录，避免互相覆盖）
+_OUT_TS_BY_FOLDER: Dict[str, str] = {}
+
+# 备份/补丁产物的归属元数据后缀：记录源镜像绝对路径与内容 MD5，还原/校验时据此核对归属
+META_SUFFIX = '.meta.json'
 
 
-def _out_dir() -> str:
-    global _OUT_TS
-    if _OUT_TS is None:
-        _OUT_TS = time.strftime("%Y%m%d-%H：%M：%S")
-    d = os.path.join(os.getcwd(), 'out', _OUT_TS)
-    os.makedirs(d, exist_ok=True)
+def _folder_key(folder: Optional[str]) -> str:
+    """固件目录指纹：规范化绝对路径的 sha1 前 6 位（同一目录稳定、不同目录不同）"""
+    norm = os.path.normcase(os.path.abspath(folder or os.getcwd()))
+    return hashlib.sha1(norm.encode('utf-8', 'ignore')).hexdigest()[:6]
+
+
+def _out_dir(folder: Optional[str] = None, create: bool = True) -> str:
+    """返回该固件目录对应的输出目录 out/<时间戳>-<指纹>/，首次访问时创建。
+
+    folder 省略时取当前工作目录（兼容旧调用）。时间戳用半角（Windows 文件名禁止 ':'，
+    旧实现用全角冒号虽能创建但易误读）。
+    create=False 只算路径不建目录（校验 / 还原这类只读操作不该在 out/ 下留下空目录）。
+    """
+    key = _folder_key(folder)
+    ts = _OUT_TS_BY_FOLDER.get(key)
+    if ts is None:
+        ts = '%s-%s' % (time.strftime("%Y%m%d-%H%M%S"), key)
+        _OUT_TS_BY_FOLDER[key] = ts
+    d = os.path.join(os.getcwd(), 'out', ts)
+    if create:
+        os.makedirs(d, exist_ok=True)
     return d
 
 
+def _meta_path(path: str) -> str:
+    return path + META_SUFFIX
+
+
+def _write_meta(path: str, src: str, data: bytes, orig_md5: Optional[str] = None) -> None:
+    """为备份/补丁产物写归属元数据（源镜像绝对路径 + 内容 MD5），供还原/校验核对。
+
+    - 备份：md5 = 备份内容（原镜像）MD5；稍后用 _update_meta_patched 补记 patched_md5（补丁后 MD5）
+    - 补丁产物：md5 = 补丁后内容 MD5；orig_md5 = 打补丁前原镜像 MD5
+    当前镜像内容只要等于其中任意一个 MD5，才算与这条记录对得上（#53：同一路径换镜像后旧记录失效）。
+    """
+    import json
+    meta = {
+        'src_path': os.path.normcase(os.path.abspath(src)),
+        'src_name': os.path.basename(src),
+        'size': len(data),
+        'md5': md5(data),
+        'created': time.strftime('%Y-%m-%d %H:%M:%S'),
+    }
+    if orig_md5:
+        meta['orig_md5'] = orig_md5
+    try:
+        with open(_meta_path(path), 'w', encoding='utf-8') as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass  # 元数据写失败不阻断主流程；还原/校验时会因"无法确认归属"而拒绝使用
+
+
+def _meta_patched_list(meta: Dict) -> List[str]:
+    """读取备份元数据里的补丁后 MD5 列表（兼容旧版单值字符串写法）"""
+    v = meta.get('patched_md5')
+    if isinstance(v, str):
+        return [v] if v else []
+    if isinstance(v, list):
+        return [x for x in v if isinstance(x, str) and x]
+    return []
+
+
+def _update_meta_patched(path: str, patched_md5: str) -> bool:
+    """把补丁后的 MD5 追加进备份元数据列表（原地多次覆盖也能认领）。
+
+    返回 False 表示元数据缺失或写失败（调用方应提示：当前文件已改写，但备份可能认领不到）。
+    """
+    import json
+    meta = _read_meta(path)
+    if meta is None:
+        return False
+    lst = _meta_patched_list(meta)
+    if patched_md5 in lst:
+        return True
+    lst.append(patched_md5)
+    meta['patched_md5'] = lst
+    try:
+        with open(_meta_path(path), 'w', encoding='utf-8') as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        return True
+    except OSError:
+        return False
+
+
+def _read_meta(path: str) -> Optional[Dict]:
+    import json
+    try:
+        with open(_meta_path(path), 'r', encoding='utf-8') as f:
+            m = json.load(f)
+        return m if isinstance(m, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _owned_by(path: str, src: str) -> Tuple[bool, str]:
+    """核对产物是否属于源镜像 src。
+
+    条件：①元数据源路径与 src 一致；②产物内容 MD5 与元数据记录一致；
+    ③当前镜像内容也与这条记录对得上（等于记录的 md5 / 补丁后 patched_md5 / 原镜像 orig_md5 之一）。
+    第③条用于识别「同一路径换成了另一台设备的镜像」：旧备份的路径没变，但内容对不上，拒绝使用。
+    无元数据（旧版本产物）一律判为不可用——宁可拒绝，也不能拿别的固件备份覆盖当前镜像。
+    """
+    meta = _read_meta(path)
+    if meta is None:
+        return False, '缺少归属元数据（%s）' % os.path.basename(_meta_path(path))
+    want = os.path.normcase(os.path.abspath(src))
+    if meta.get('src_path') != want:
+        return False, '归属不符（元数据源为 %s）' % meta.get('src_path')
+    try:
+        data = read_file(path)
+    except OSError as e:
+        return False, '读取失败：%s' % e
+    if meta.get('md5') and md5(data) != meta['md5']:
+        return False, '内容 MD5 与元数据不一致（文件可能被改动）'
+    try:
+        cur = md5(read_file(src))
+    except OSError as e:
+        return False, '读取当前镜像失败：%s' % e
+    allowed = {x for x in (meta.get('md5'), meta.get('orig_md5')) if x}
+    allowed.update(_meta_patched_list(meta))
+    if cur not in allowed:
+        return False, '内容与当前镜像不符（当前镜像 MD5 %s，不是该记录对应的原镜像或补丁结果）' % cur
+    return True, ''
+
+
+def _unique_path(path: str) -> str:
+    """同名文件已存在时返回带序号的新路径（不覆盖已有文件）"""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists('%s_%d%s' % (base, n, ext)):
+        n += 1
+    return '%s_%d%s' % (base, n, ext)
+
+
+def _out_files() -> List[str]:
+    """out/ 下所有时间戳子目录中的产物文件（最新目录优先，排除元数据文件）"""
+    base = os.path.join(os.getcwd(), 'out')
+    if not os.path.isdir(base):
+        return []
+    files = []
+    for d in sorted(os.listdir(base), reverse=True):
+        full = os.path.join(base, d)
+        if not os.path.isdir(full):
+            continue
+        for n in sorted(os.listdir(full)):
+            p = os.path.join(full, n)
+            if os.path.isfile(p) and not p.endswith(META_SUFFIX):
+                files.append(p)
+    return files
+
+
 def _find_in_out(fname: str) -> Optional[str]:
-    """跨会话兜底：在 out/ 下所有时间戳子目录中查找 fname（最新目录优先），找不到返回 None"""
+    """跨会话兜底：在 out/ 下所有时间戳子目录中查找 fname（最新目录优先），找不到返回 None。
+
+    注意：返回值只代表"存在同名文件"，调用方必须再用 _owned_by 核对归属。
+    """
     base = os.path.join(os.getcwd(), 'out')
     if not os.path.isdir(base):
         return None
@@ -318,6 +469,39 @@ def _find_in_out(fname: str) -> Optional[str]:
         if os.path.isfile(cand):
             return cand
     return None
+
+
+def _resolve_owned(kind: str, src: str) -> Tuple[Optional[str], str]:
+    """按归属解析 src 对应的产物（kind: 'backup' / 'patched'）。
+
+    候选顺序：本固件输出目录 → out/ 下其它目录（最新优先），逐个核对归属元数据。
+    返回 (路径, '') 或 (None, 原因)。
+    """
+    base, ext = os.path.splitext(os.path.basename(src))
+    prefix = base + ('_original_backup' if kind == 'backup' else '_patched')
+    own = _out_dir(os.path.dirname(src), create=False)
+    cands = [p for p in _out_files()
+             if os.path.basename(p).startswith(prefix) and p.endswith(ext)]
+    cands.sort(key=lambda p: 0 if os.path.dirname(p) == own else 1)
+    if not cands:
+        return None, '未找到 %s*%s' % (prefix, ext)
+    # 只对「元数据源路径就是当前镜像路径」的候选给明细；其它固件的同名产物直接忽略，
+    # 免得原地覆盖等没有补丁产物的场合列出一长串别家文件的归属不符原因（§248-9 P5-2）
+    want = os.path.normcase(os.path.abspath(src))
+    related = []
+    for c in cands:
+        m = _read_meta(c)
+        if m is not None and m.get('src_path') == want:
+            related.append(c)
+    if not related:
+        return None, '未找到属于当前镜像的 %s*%s' % (prefix, ext)
+    reasons = []
+    for c in related:
+        ok, why = _owned_by(c, src)
+        if ok:
+            return c, ''
+        reasons.append('%s：%s' % (_rel(c), why))
+    return None, '；'.join(reasons)
 
 
 def latest_lk_out_dir() -> Optional[str]:
@@ -362,15 +546,15 @@ def detect_lk_files(folder: str) -> List[str]:
 
 
 def backup_path(path: str) -> str:
-    """备份统一输出到移植工具 out/<时间戳>/ 目录（与原文件分开，避免污染固件目录）"""
+    """备份统一输出到 out/<时间戳>-<指纹>/（按固件目录区分，与原文件分开，避免污染固件目录）"""
     base, ext = os.path.splitext(os.path.basename(path))
-    return os.path.join(_out_dir(), base + '_original_backup' + ext)
+    return os.path.join(_out_dir(os.path.dirname(path)), base + '_original_backup' + ext)
 
 
 def patched_path(path: str) -> str:
-    """打补丁产物统一输出到移植工具 out/<时间戳>/ 目录（点击打补丁时创建）"""
+    """打补丁产物统一输出到 out/<时间戳>-<指纹>/（按固件目录区分）"""
     base, ext = os.path.splitext(os.path.basename(path))
-    return os.path.join(_out_dir(), base + '_patched' + ext)
+    return os.path.join(_out_dir(os.path.dirname(path)), base + '_patched' + ext)
 
 
 def read_file(path: str) -> bytes:
@@ -399,7 +583,8 @@ def run_lk_patch(folder: str, log=None) -> bool:
 
     复用原版 LKTool 的目录选择方式：
     - 目录中检测 lk.img / lk2.img（含 lk.bin / A/B 槽等，见 detect_lk_files）
-    - 每个镜像输出 <原名>_patched.img 到移植工具 out/<时间戳>/ 目录，备份 <原名>_original_backup.img 也在同一目录
+    - 每个镜像输出 <原名>_patched.img 到移植工具 out/<时间戳>-<指纹>/ 目录，备份 <原名>_original_backup.img 也在同一目录
+    - 备份/输出均带 .meta.json 归属元数据，还原/校验只接受属于本镜像的产物
     - A/B 双槽（lk + lk2）一起处理
 
     日志遵循移植工具【】风格；返回 True=全部成功，False=失败/不适配。
@@ -458,23 +643,45 @@ def run_lk_patch(folder: str, log=None) -> bool:
             mark = '✓' if lv == 'ok' else ('•' if lv == 'info' else '!')
             print(tagline('warn' if lv not in ('ok', 'info') else None, f"  {mark} {text}"), file=std)
 
-        # 输出补丁结果到 out/<时间戳>/（<原名>_patched.img，与普通移植输出目录一致）
+        # 输出补丁结果到 out/<时间戳>-<指纹>/（<原名>_patched.img，与普通移植输出目录一致）
         out_img = patched_path(lk_path)
         try:
             write_file(out_img, new_data)
+            _write_meta(out_img, lk_path, new_data, orig_md5=md5(data))
         except Exception as e:
             print(tagline('error', f"  ! 写入输出失败：{e}"), file=std)
             ok_all = False
             continue
 
-        # 备份原镜像（放 out/<时间戳>/，供救砖/还原）
+        # 备份原镜像（放 out/<时间戳>-<指纹>/，供救砖/还原）；同名备份不属于本镜像时另存，不覆盖
         backup = backup_path(lk_path)
-        if not Path(backup).exists():
+        bak_ok = False
+        if os.path.exists(backup):
+            _ok_own, _why_own = _owned_by(backup, lk_path)
+            if _ok_own:
+                print(f"  ├─ 备份已存在：{_rel(backup)}", file=std)
+                bak_ok = True
+            else:
+                print(tagline('warn', f"  ├─ 同名备份不可用（{_why_own}），另存新备份"), file=std)
+                backup = _unique_path(backup)
+                try:
+                    write_file(backup, data)
+                    _write_meta(backup, lk_path, data)
+                    print(f"  ├─ 已备份原镜像：{_rel(backup)}", file=std)
+                    bak_ok = True
+                except Exception as e:
+                    print(tagline('warn', f"  ! 备份失败（不影响补丁输出）：{e}"), file=std)
+        else:
             try:
                 write_file(backup, data)
+                _write_meta(backup, lk_path, data)
                 print(f"  ├─ 已备份原镜像：{_rel(backup)}", file=std)
+                bak_ok = True
             except Exception as e:
                 print(tagline('warn', f"  ! 备份失败（不影响补丁输出）：{e}"), file=std)
+        if bak_ok:
+            if not _update_meta_patched(backup, md5(new_data)):
+                print(tagline('warn', f"  ! 写备份元数据失败（不影响补丁输出）：还原/校验可能无法认领 {_rel(backup)}"), file=std)
 
         # 校验
         v = verify(data, new_data)
@@ -560,7 +767,7 @@ def patch_files(folder: str, log=None, selected=None,
     import sys
     std = log if log is not None else sys.stdout
     files = _pick(folder, selected)
-    _out_dir()  # 点击打补丁即创建 out/<时间戳>/ 输出目录
+    _out_dir(folder)  # 点击打补丁即创建该固件目录对应的 out/<时间戳>-<指纹>/ 输出目录
     if not files:
         print(tagline('warn', "【LK打补丁】目录中未检测到 LK 镜像，请先选择固件目录并勾选要处理的镜像"), file=std)
         return [], [], []
@@ -584,18 +791,54 @@ def patch_files(folder: str, log=None, selected=None,
             blocked.append('%s（%s）' % (name, s['fit']))
             continue
         print(f"    原始 MD5 : {md5(data)}", file=std)
-        # 备份
+        # 备份（按归属核对：先跨目录找属于当前镜像的已有备份——GUI 每次打开是新进程、
+        # 新会话时间戳目录里没有备份，若不跨目录认领会把已打补丁镜像当原镜像另存或漏补记 #54）
         bak = backup_path(p)
-        if auto_backup and not os.path.exists(bak):
-            try:
-                write_file(bak, data)
-                print(f"    已备份   : {_rel(bak)}", file=std)
-            except OSError as e:
-                print(tagline('error', f"    备份失败: {e}"), file=std)
-                problems.append(name)
-                continue
+        bak_ok = False
+        owned_bak, _why_owned = _resolve_owned('backup', p)
+        if owned_bak:
+            bak = owned_bak
+            bak_ok = True
+            if auto_backup:
+                print(f"    备份已存在: {_rel(bak)}", file=std)
+            else:
+                print(f"    备份已存在（未启用自动备份，未改动）: {_rel(bak)}", file=std)
+        elif auto_backup:
+            if s.get('already_patched'):
+                # 当前镜像已是补丁产物，且 out/ 里找不到属于它的原镜像备份：
+                # 绝不能把它当“原镜像”写进 lk_original_backup.img（否则还原会写回已打补丁镜像）
+                print(tagline('warn', "    当前镜像已是补丁产物，未找到原镜像备份，未备份（不能把已打补丁的镜像当原镜像备份）"), file=std)
+            elif os.path.exists(bak):
+                ok, why = _owned_by(bak, p)
+                print(tagline('warn', f"    同名备份不可用（{why}），另存新备份，不覆盖原文件"), file=std)
+                bak = _unique_path(bak)
+                try:
+                    write_file(bak, data)
+                    _write_meta(bak, p, data)
+                    print(f"    已备份   : {_rel(bak)}", file=std)
+                    bak_ok = True
+                except OSError as e:
+                    print(tagline('error', f"    备份失败: {e}"), file=std)
+                    problems.append(name)
+                    continue
+            else:
+                try:
+                    write_file(bak, data)
+                    _write_meta(bak, p, data)
+                    print(f"    已备份   : {_rel(bak)}", file=std)
+                    bak_ok = True
+                except OSError as e:
+                    print(tagline('error', f"    备份失败: {e}"), file=std)
+                    problems.append(name)
+                    continue
         elif os.path.exists(bak):
-            print(f"    备份已存在: {_rel(bak)}", file=std)
+            # 未启用自动备份：不新建/不改动备份文件；本会话目录若有同名但不属于当前镜像的备份，提示一下
+            ok, why = _owned_by(bak, p)
+            if ok:  # 理论上 _resolve_owned 已认领，兜底
+                print(f"    备份已存在（未启用自动备份，未改动）: {_rel(bak)}", file=std)
+                bak_ok = True
+            else:
+                print(tagline('warn', f"    同名备份不可用（{why}），未启用自动备份，未另存: {_rel(bak)}"), file=std)
         # 打补丁
         new, logs = apply(data, patch_a=patch_a, patch_b=patch_b)
         for lvl, txt in logs:
@@ -609,6 +852,12 @@ def patch_files(folder: str, log=None, selected=None,
             print(tagline('error', f"    写出失败: {e}"), file=std)
             problems.append(name)
             continue
+        if not inplace:
+            _write_meta(out, p, new, orig_md5=md5(data))
+        if bak_ok:
+            # 备份元数据补记补丁后 MD5（列表追加）：原地覆盖后当前文件=补丁产物，靠它仍能认定备份归属
+            if not _update_meta_patched(bak, md5(new)):
+                print(tagline('warn', f"    写备份元数据失败（不影响补丁输出）：还原/校验可能无法认领 {_rel(bak)}"), file=std)
         print(f"    新   MD5 : {md5(new)}", file=std)
         print(f"    输出     : {_rel(out)}", file=std)
         outputs.append(out)
@@ -623,7 +872,9 @@ def patch_files(folder: str, log=None, selected=None,
                           f"    校验: 差异 {total} 字节 / {len(v['diff_ranges'])} 段 · 内核参数"
                           f"{'完好' if guard_ok else '异常'} · 警告残留 {residual} · 头部"
                           f"{'未变' if v['header_ok'] else '异常'}"), file=std)
-            if v.get('patch_a_offset') is not None:
+            # 仅在本次启用补丁A 时才校验补丁点：关闭补丁A 时新数据仍是原始指令，
+            # 反汇编必然与预期不符，旧实现会误报并把镜像记入问题列表
+            if patch_a and v.get('patch_a_offset') is not None:
                 for line in disasm_patch(new, v['patch_a_offset'], 3):
                     print(f"      {line}", file=std)
                 if not v['patch_a_ok']:
@@ -653,12 +904,8 @@ def verify_files(folder: str, log=None, selected=None) -> bool:
     print("【LK校验】原始备份 vs 当前输出...", file=std)
     for p in files:
         name = os.path.basename(p)
-        bak = backup_path(p)
-        if not os.path.isfile(bak):
-            found = _find_in_out(os.path.basename(bak))
-            if found:
-                bak = found
-        if not os.path.isfile(bak):
+        bak, why_bak = _resolve_owned('backup', p)
+        if not bak:
             try:
                 s = scan(read_file(p))
                 if not s['fit_ok']:
@@ -666,21 +913,20 @@ def verify_files(folder: str, log=None, selected=None) -> bool:
                     continue
             except OSError:
                 pass
-            print(tagline('warn', f"  {name}: 没有备份 {os.path.basename(bak)}，无法对比"), file=std)
+            print(tagline('warn', f"  {name}: 没有可用备份（{why_bak}），无法对比"), file=std)
+            print(tagline('warn', "    为避免误用其它固件的同名备份，已拒绝跨目录兜底；请对该固件重新打补丁生成备份"), file=std)
             continue
-        pat = patched_path(p)
-        if not os.path.isfile(pat):
-            found = _find_in_out(os.path.basename(pat))
-            if found:
-                pat = found
-        cand = [c for c in (pat, p) if os.path.isfile(c)]
+        pat, why_pat = _resolve_owned('patched', p)
+        if not pat and why_pat and not why_pat.startswith('未找到'):
+            print(tagline('warn', f"  {name}: 已拒绝不属于当前镜像的补丁输出（{why_pat}）"), file=std)
+        cand = [c for c in (pat, p) if c and os.path.isfile(c)]
         if not cand:
             print(tagline('warn', f"  {name}: 没有可校验的输出文件"), file=std)
             continue
         out = cand[0]
         o, n = read_file(bak), read_file(out)
         v = verify(o, n)
-        print(f"  【{os.path.basename(out)}】 vs {os.path.basename(bak)}", file=std)
+        print(f"  【{os.path.basename(out)}】 vs {_rel(bak)}", file=std)
         print(tagline('warn' if not v['size_same'] else None,
                       f"    大小一致 : {'是' if v['size_same'] else '否'}"), file=std)
         total = sum(e - b + 1 for b, e in v['diff_ranges'])
@@ -715,21 +961,19 @@ def restore_files(folder: str, log=None, selected=None) -> bool:
         return False
     todo = []
     for p in files:
-        bak = backup_path(p)
-        if not os.path.isfile(bak):
-            found = _find_in_out(os.path.basename(bak))
-            if found:
-                bak = found
-        if os.path.isfile(bak):
+        bak, why = _resolve_owned('backup', p)
+        if bak:
             todo.append((p, bak))
+        else:
+            print(tagline('warn', f"  {os.path.basename(p)}: 无可用备份（{why}），已跳过还原"), file=std)
     if not todo:
-        print(tagline('warn', "【LK还原】没有找到备份文件，无需还原"), file=std)
+        print(tagline('warn', "【LK还原】没有找到属于当前镜像的备份文件，未做任何改动"), file=std)
         return False
     print("【LK还原】用备份覆盖原文件...", file=std)
     for p, bak in todo:
         try:
             write_file(p, read_file(bak))
-            print(f"  已还原 {os.path.basename(p)}  <-  {os.path.basename(bak)}", file=std)
+            print(f"  已还原 {os.path.basename(p)}  <-  {_rel(bak)}", file=std)
         except OSError as e:
             print(tagline('error', f"  还原失败 {os.path.basename(p)}: {e}"), file=std)
     print("【LK还原】还原完成", file=std)

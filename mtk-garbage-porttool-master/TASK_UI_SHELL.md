@@ -109,8 +109,9 @@ python porttool_cli.py port \
 | `replace_audioconf` | 替换音频配置/参数（`audio_policy.default.so`、`audio_effects.conf`、`audio_policy.conf`、`audio_param`、`audio_device.xml`） |
 | `replace_gralloc` / `replace_hwcomposer` | 替换 gralloc / hwcomposer（上游定点：`lib/hw/gralloc.mt6572/6582/6592.so` 等 32 位定点） |
 | `replace_gralloc_ext` / `replace_hwcomposer_ext` | 后引入扩展：lib64/vendor 变体（gralloc 另含 libgralloc_extra，默认关） |
-| `replace_camera` | 替换相机 HAL/库（上游定点 13 个 32 位 lib，G79 方案） |
+| `replace_camera` | 替换相机 HAL/库（上游定点 13 个 32 位 lib，G79 方案；**mt6572/mt6582/mt6592 两方案 1.3.7.068 起也提供**：14 项 = 13 个 lib + `lib/hw/camera.*`，默认关） |
 | `replace_camera_ext` | 后引入扩展：lib64/vendor 相机全家（默认关） |
+| `replace_cameracustom` | **单文件粒度**：只替换相机校准库 `libcameracustom.so`（路径取自各方案 camera 组：6582 两方案 = `lib/libcameracustom.so`；G79 / mt6797 / 未列芯片 = `lib` + `lib64` + `vendor/lib` + `vendor/lib64` 四处；mt8163 = `lib` + `lib64` 两处；mt6580/mt8321 = `lib/libcameracustom.so`；默认关）。实测：相机偏绿只换这一个库即恢复正常。**同时勾选 `replace_camera` / `replace_camera_ext` 时以本项为准**（处理顺序排在相机组之后，单文件结果覆盖整组结果）；跨大版本按独立服务型 HAL 处理（提示高风险但仍执行） |
 | `replace_ril` | 替换基带 RIL（上游定点：bin/ccci_fsd、bin/rild 等 11 项） |
 | `replace_ril_ext` | 后引入扩展：vendor/bin、vendor/lib 的 ril 全家（默认关） |
 | `replace_libshowlogo` | 替换开机画面 logo（上游定点：`lib/libshowlogo.so`） |
@@ -144,12 +145,14 @@ python porttool_cli.py port \
 
 - 产物目录：`out/<YYYYMMDD-HH：MM：SS>/`（**全角冒号**，Windows 目录名限制；每次运行实时生成）
 - 产物命名：`boot.img` / `system.img`（img 输出）；`recovery.img`（recovery-only 模式）；`zip 卡刷包`（zip 输出）
-- LK 模式：备份 `<名字>_original_backup`、补丁 `<名字>_patched` 同样落在 out 时间戳目录下
+- LK 模式：输出目录按**固件目录**区分——`out/<YYYYMMDD-HHMMSS>-<6位目录指纹>/`（时间戳半角，指纹 = 固件目录规范化绝对路径的 sha1 前 6 位；同一毫秒多固件也互不覆盖，同一次运行换固件不会再写进上一个固件的目录）；备份 `<名字>_original_backup<img后缀>`、补丁 `<名字>_patched<img后缀>` 落在该目录下，且每个备份/补丁产物旁有 `<产物名>.meta.json` 归属元数据（src_path / src_name / size / md5 / created；备份另记补丁后 MD5 列表 `patched_md5`（每次打补丁/原地覆盖追加，兼容旧单值写法），补丁产物另记原镜像 MD5 `orig_md5`）
+- LK 打补丁时先跨目录按归属认领属于当前镜像的已有备份（GUI 每次打开是新进程，新会话时间戳目录里没有备份——认领到旧目录备份就直接复用并补记 `patched_md5`，不重复新建；无论自动备份开关）；自动备份开启但 out/ 里找不到原镜像备份、且当前镜像已是补丁产物（`scan()['already_patched']`）时，不把已打补丁镜像写入 `lk_original_backup.img`，提示「未找到原镜像备份，未备份」
+- LK 模式的 `verify` / `restore` 只接受**属于当前镜像**的备份与产物：`.meta.json` 源路径一致、产物内容 MD5 与记录一致，且**当前镜像内容**也等于记录的原镜像/补丁后 MD5 之一（同一路径换成另一台设备的镜像后旧备份不再被认领）；同名备份若不属于当前镜像会另存新文件（`_2`、`_3`…）而非覆盖/误用；关闭「自动备份」时不新建备份，但同名备份若属于当前镜像仍会被认领并补记补丁后 MD5；找不到属于本镜像的备份时明确提示「未做任何改动」并跳过，绝不跨目录兜底拿别的固件同名备份；别家固件的同名产物在原因里静默忽略；`verify` / `restore` 只读，不会在 `out/` 下新建空目录
 
 ### 5.5 跨 Android 大版本硬件策略 / Cross-Major HAL Safety
 
 - 工具读取底包与移植源 `build.prop` 的 `ro.build.version.sdk`，当二者 **Android 主版本不同**（如 6.0 API23 → 7.1.2 API25；同主版本 7.0↔7.1、5.0↔5.1 不算跨版本）时自动进入跨版本安全策略，日志打印【严重警告】总说明 + 逐条 `【移植项】...` 提示：
-  - **独立服务型 HAL**（音频 `audiodriver`/`audiohal`/`audioconf`、相机 `camera`、媒体硬解 OMX/codec、RIL `ril`、WiFi `wifi` 的库与守护进程、蓝牙 `bluetooth` 的 vendor 库）：**不再整组静默跳过**——跨大版本时【提示高风险但仍执行替换】（个别设备跨版本替换反而可用），由用户自行权衡；若刷入后对应功能异常，取消该项重新移植即可
+  - **独立服务型 HAL**（音频 `audiodriver`/`audiohal`/`audioconf`、相机 `camera`/`cameracustom`、媒体硬解 OMX/codec、RIL `ril`、WiFi `wifi` 的库与守护进程、蓝牙 `bluetooth` 的 vendor 库）：**不再整组静默跳过**——跨大版本时【提示高风险但仍执行替换】（个别设备跨版本替换反而可用），由用户自行权衡；若刷入后对应功能异常，取消该项重新移植即可
   - **图形 malidriver / gralloc**：跨大版本【保留移植源、跳过替换】——底包旧 GPU/gralloc 覆盖移植源高版本会黑屏/壁纸异常（mt6582 词典笔 5.0→7.1.2 实证）
   - **hwcomposer 例外**：与底包内核 DISP/DSI 驱动强绑定，跨大版本【保留底包】（照常替换）——移植源高版本 hwcomposer 在底包内核上黑屏/壁纸异常（词典笔实证：换回底包 hwcomposer 立即正常）
 - **图形栈三组默认关闭**（`replace_malidriver` / `replace_gralloc` / `replace_hwcomposer` 默认 `False`，1.3-beta5p5 起与老工具一致）：图形 HAL 与移植源 ROM 的 surfaceflinger/图形框架强成套，**即使同 Android 大版本**，跨机型用底包图形栈覆盖移植源也会导致图形合成异常/黑屏/卡二（G79 新旧工具对比实证：老工具默认不替换 → 能开机；新工具默认替换 → 卡二）。故默认保持移植源原样、不替换；确需替换时壳侧传 `--item replace_malidriver` 等并由用户自行承担风险。
@@ -193,12 +196,12 @@ python porttool_cli.py lk <scan|patch|verify|restore> --folder <固件目录> [�
 |---|---|---|
 | `scan` | — | 扫描目录内 LK 镜像并报告警告 |
 | `patch` | `--patch-a` `--patch-b` `--auto-backup` `--gen-report` `--inplace` | 打补丁去警告；默认输出到 out/，`--inplace` 原地写。**CLI 默认所有补丁关闭，至少需指定 `--patch-a` 或 `--patch-b`**（补丁A=去橙/红警告并追加5秒延时；补丁B=清空警告文本；不指定时报【参数错误】，exit=1） |
-| `verify` | — | 校验补丁是否成功 |
-| `restore` | — | 用备份还原原镜像 |
+| `verify` | — | 校验补丁是否成功（只对比属于当前镜像的备份/产物；找不到属于本镜像的备份时给出原因并跳过） |
+| `restore` | — | 用备份还原原镜像（只还原属于当前镜像的备份，找不到时不改任何文件） |
 
 - `--folder`：固件目录（GeekFlashTool readback 目录），自动检测 `lk.img` / `lk2.img` / `lk_a.img` / `lk_b.img` / `lk.bin` / `lk2.bin` / `lk_a.bin` / `lk_b.bin`（8 个候选）
 - `--auto-backup`：CLI 默认**不**自动备份，建议显式开启（GUI 默认开启）；`--inplace` 原地写时强烈建议配合备份
-- 备份 / 补丁产物写入 out 时间戳目录；跨会话仍可通过产物名找回
+- 备份 / 补丁产物写入**该固件目录专属**的 `out/<YYYYMMDD-HHMMSS>-<6位目录指纹>/`（见 5.4）；产物旁附 `.meta.json` 归属元数据，还原/校验据此只认自己固件目录生成的文件，不跨目录兜底
 
 ## 8. 固件解密子命令 `decrypt` / Decrypt Subcommand
 

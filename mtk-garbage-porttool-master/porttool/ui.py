@@ -680,7 +680,9 @@ class MyUI(ttk.Labelframe):
                     self.last_outdir = str(_pu.outdir)
                     port_process = _pu.start
                     port_process()  # 执行移植
-                except Exception as e:
+                except (Exception, SystemExit) as e:
+                    # SystemExit 也必须捕获：子模块若直接 sys.exit()，线程会静默结束，
+                    # 界面只显示"流程结束、按钮已恢复"，失败原因丢失
                     import traceback
                     print(tagline('error', f"【移植异常】执行过程出错：{str(e)}"), file=self.log)
                     # 打印完整堆栈，便于定位问题（只给一行 str(e) 很难排查）
@@ -765,11 +767,12 @@ class MyUI(ttk.Labelframe):
         if not sel:
             print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
-        patch_files(self.lk_dir_var.get().strip().strip('"'), self.log, sel,
+        folder = self.lk_dir_var.get().strip().strip('"')
+        patch_files(folder, self.log, sel,
                     patch_a=self.lk_var_a.get(), patch_b=self.lk_var_b.get(),
                     auto_backup=self.lk_var_bak.get(), gen_report=self.lk_var_ver.get(),
                     inplace=self.lk_var_inplace.get())
-        self.last_outdir = _out_dir()
+        self.last_outdir = _out_dir(folder)
 
     def _lk_verify(self):
         from .LKPatch import verify_files
@@ -1025,11 +1028,12 @@ class MyUI(ttk.Labelframe):
             'legacy345_mode': '3.4.5 跨版本标志（GPU 强制底包+勿单关）',
             'replace_kernel': '替换内核 kernel',
             'replace_audiodriver': '音频驱动（底层引擎/功放）',
-            'replace_audiohal': '音频HAL primary（设备无声可优先尝试此条目）',
+            'replace_audiohal': '音频HAL primary（设备外放/录音无声可优先尝试此条目）',
             'replace_audioconf': '音频配置/参数',
             'replace_bluetooth': '蓝牙 vendor 库',
             'replace_camera': '相机 HAL/库',
             'replace_camera_ext': '相机 HAL/库·扩展（lib64/vendor）',
+            'replace_cameracustom': '相机校准库 libcameracustom.so（仅此一个库，偏绿/偏色可单独试）',
             'replace_firmware': '硬件固件 firmware',
             'replace_firmware_ext': '硬件固件 firmware·扩展（vendor 分区）',
             'replace_fstab': 'fstab 挂载表',

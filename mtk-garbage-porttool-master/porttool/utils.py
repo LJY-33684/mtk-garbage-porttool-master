@@ -20,7 +20,7 @@ from .configs import (
     img2simg_bin,
 )
 
-from .sdat2img import main as sdat2img
+from .sdat2img import main as sdat2img, Sdat2imgError
 from .img2sdat import main as img2sdat
 
 from .boot_patch import BootPatcher, parseMagiskApk
@@ -348,7 +348,7 @@ def _print_rows(std, title, rows):
         print(tagline('prop', f"{prefix}{k}：{v}"), file=std)
 
 
-tool_author = 'affggh'; tool_version = '1.3.7.063'
+tool_author = 'affggh'; tool_version = '1.3.7.068'
 
 class proputil:
     def __init__(self, propfile: str):
@@ -464,7 +464,7 @@ audio_cross_version = cross_major_version
 # 由用户自行决定是否用底包 HAL 覆盖移植源（个别设备跨版本替换反而可用）。
 CROSS_SKIP_REPLACE_GROUPS = frozenset({
     'audiodriver', 'audiohal', 'audioconf',
-    'camera', 'ril', 'wifi', 'bluetooth',
+    'camera', 'cameracustom', 'ril', 'wifi', 'bluetooth',
 })
 
 # 音频三组：硬件 primary HAL / 音频配置与策略 / 底层引擎与功放库，与移植源 ROM 的音频框架
@@ -2069,9 +2069,22 @@ class portutils:
         if Path("tmp/rom/system.new.dat").exists():
             print("【格式转换】检测到system.new.dat，转换为img格式...", file=self.std)
             self.sdat = True
-            with open("tmp/rom/system.transfer.list", encoding='utf-8-sig') as t:
-                self.sdat_ver = int(t.readline().rstrip())
-            sdat2img("tmp/rom/system.transfer.list", "tmp/rom/system.new.dat", "tmp/rom/system.img")
+            try:
+                with open("tmp/rom/system.transfer.list", encoding='utf-8-sig') as t:
+                    _first = t.readline().rstrip()
+                try:
+                    self.sdat_ver = int(_first)
+                except ValueError:
+                    raise Sdat2imgError('transfer list 首行不是版本号：%r' % _first)
+                # 传日志对象：转换进度与失败原因都进界面/日志（旧实现既不传 log 也不捕获，
+                # 失败原因只进 stderr，GUI 线程里 SystemExit 还会被 except Exception 漏掉）
+                sdat2img("tmp/rom/system.transfer.list", "tmp/rom/system.new.dat",
+                         "tmp/rom/system.img", log=self.std)
+            except Sdat2imgError as e:
+                print(tagline('error', f"【移植异常】system.new.dat 转换失败：{e}"), file=self.std)
+                print(tagline('error', "  请检查移植源 system.transfer.list 是否完整"
+                                      "（常见原因：清单被截断、含非法命令、版本行损坏、清单为空）"), file=self.std)
+                raise
             print("【转换完成】system.new.dat已转为system.img", file=self.std)
         
         if Path("tmp/rom/system.img").exists():
