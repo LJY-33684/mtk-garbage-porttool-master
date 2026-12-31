@@ -1,4 +1,4 @@
-latest_version=1.3.7.068
-update_url_1=https://github.com/LJY-33684/mtk-garbage-porttool-master/releases/download/1.3.7.068/mtk-garbage-porttool-master.zip
-update_url_2=https://gitee.com/Q3368436451/mtk-garbage-porttool-master/releases/download/1.3.7.068/mtk-garbage-porttool-master.zip
-update_sha256=2d6577ebd5c87dd066a9f89ba59b13b7daba721bc228cac38107adf47ff5476e
+latest_version=2.0.0.002
+update_url_1=https://github.com/LJY-33684/mtk-garbage-porttool-master/releases/download/2.0.0.002/mtk-garbage-porttool-master.zip
+update_url_2=https://gitee.com/Q3368436451/mtk-garbage-porttool-master/releases/download/2.0.0.002/mtk-garbage-porttool-master.zip
+update_sha256=fe9acbfd98ed3c0fb0dde89ea003c5ac1bf5750b75c6eb2fb027f9fa517fc813
