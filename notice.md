@@ -6,6 +6,8 @@
 
 你的支持是工具不断维护的动力。如果觉得工具不错，欢迎在 [GitHub](https://github.com/LJY-33684/mtk-garbage-porttool-master) 或 [Gitee](https://gitee.com/Q3368436451/mtk-garbage-porttool-master) 上给项目点个 Star，谢谢！
 
+另外，深色模式下的光效观感更好，欢迎切换体验。
+
 ## 问题反馈
 
 问题反馈请尽量附上：设备型号、原厂系统版本、移植源版本、勾选的移植条目与完整日志，便于快速定位。
