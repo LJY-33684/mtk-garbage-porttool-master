@@ -8,7 +8,7 @@ openssl 加速组件一致的多后端策略，探测顺序依次为
   1. 工具自带 brotli 二进制（Windows：bin/win/x86_64/brotli.exe；
      Linux：bin/linux/<架构>/brotli；随包提供 x86_64 与 aarch64，缺失才走系统命令）
   2. 系统 PATH 中的 brotli 命令（Linux 发行版 apt/dnf 安装后即有）
-  3. 工具内置 vendor brotli 库（porttool/_vendor_brotli/，按解释器 ABI 匹配
+  3. 工具内置 vendor brotli 库（porttool/vendor/_vendor_brotli/，按解释器 ABI 匹配
      cp312–cp315 × win + cp312–cp315 × Linux x86_64；Linux aarch64 覆盖
      cp312–cp314 官方 wheel + cp315 自编 wheel，开箱即用）
   4. Python 的 brotli 库（pip install brotli，跨平台）
@@ -22,6 +22,10 @@ import platform
 import shutil
 import subprocess
 import sys
+
+# Windows pythonw 无控制台：调用 brotli.exe 探测/解压时隐藏子进程控制台窗口
+_CREATE_NO_WINDOW = (
+    getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0)
 
 # ---- 异常 ----------------------------------------------------------
 class BrotliUnavailable(RuntimeError):
@@ -41,14 +45,15 @@ def _linux_arch():
 # ---- 后端探测 ------------------------------------------------------
 # 工具自带 brotli 命令路径（Windows / Linux 分别随包分发；Linux 按架构取目录）
 _TOOL_BIN = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     'bin',
     'linux' if sys.platform.startswith('linux') else 'win',
     'x86_64' if sys.platform.startswith('win') else _linux_arch(),
     'brotli' if sys.platform.startswith('linux') else 'brotli.exe')
 # 工具内置 vendor 库目录（wheel 解包，扁平结构：_brotli.pyd/.so + brotli.py）
 _VENDOR_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '_vendor_brotli')
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'vendor', '_vendor_brotli')
 _BIN = None          # 外部 brotli 命令路径（None=未找到）
 _MOD = None          # 已导入的 Python 库模块（vendor / brotli / brotlicffi）
 _BACKEND_NAME = None
@@ -66,7 +71,8 @@ def _probe():
             # #43-5：显式指定编码并容错；解码失败时 stdout/stderr 可能为 None，不能直接拼接
             r = subprocess.run([cand, '--version'], capture_output=True,
                                timeout=10, text=True,
-                               encoding='utf-8', errors='replace')
+                               encoding='utf-8', errors='replace',
+                               creationflags=_CREATE_NO_WINDOW)
             _probe_out = (r.stdout or '') + (r.stderr or '')
             if r.returncode == 0 or 'brotli' in _probe_out.lower():
                 _BIN = cand
@@ -148,7 +154,7 @@ def brotli_decompress(src_path, dst_path, emit=None):
     if _BACKEND_NAME == 'none':
         raise BrotliUnavailable(
             "未找到可用的 brotli 解码后端：工具已内置 Windows brotli.exe（bin/win/x86_64）"
-            "与 Linux x86_64/arm64 brotli（bin/linux/<架构>），以及 Python 库（porttool/_vendor_brotli/，cp312-315）；"
+            "与 Linux x86_64/arm64 brotli（bin/linux/<架构>），以及 Python 库（porttool/vendor/_vendor_brotli/，cp312-315）；"
             "请确认这些文件未被删除或损坏。Linux 也可另行 apt/dnf install brotli 或 pip install brotli 作为后备。"
             "（仅 Android 9+ 固件的 new.dat.br 需要，老固件不受影响）")
     os.makedirs(os.path.dirname(os.path.abspath(dst_path)) or '.', exist_ok=True)
@@ -163,7 +169,8 @@ def brotli_decompress(src_path, dst_path, emit=None):
         else:
             emit(f"【解压】使用系统 brotli 命令解压 {os.path.basename(src_path)} ...")
         r = subprocess.run([_BIN, '-d', '-f', '-o', tmp_path, src_path],
-                           capture_output=True, timeout=3600)
+                           capture_output=True, timeout=3600,
+                           creationflags=_CREATE_NO_WINDOW)
         if r.returncode != 0:
             # 失败时清理可能残留的半截产物，避免后续流程当成有效 .new.dat
             _safe_remove(tmp_path)

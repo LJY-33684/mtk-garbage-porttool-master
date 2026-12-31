@@ -40,7 +40,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 os.chdir(_ROOT)
 
-# 注意：porttool.configs / porttool.utils 在 main() 版本探测之后再 import
+# 注意：porttool.core.configs / porttool.core.utils 在 main() 版本探测之后再 import
 # （低版本 Python 会在文件级 import 时就因 match-case 语法 SyntaxError，探测代码跑不到）
 
 
@@ -62,6 +62,11 @@ class TeeLog:
                 self.logfile = None
     def write(self, s):
         s = _strip_log_tag(s)
+        try:
+            from porttool import translator as _translator
+            s = _translator.translate_text(s)
+        except Exception:
+            pass
         sys.stdout.write(s)
         if self.logfile:
             self.logfile.write(s)
@@ -77,7 +82,7 @@ class TeeLog:
 
 
 def _strip_log_tag(s):
-    """剥离日志类别隐藏标记（见 porttool/logtag.py）。
+    """剥离日志类别隐藏标记（见 porttool/core/logtag.py）。
 
     标记只在 GUI 日志框里用于「只看设备属性/警告/错误」过滤，
     CLI 输出与日志文件必须保持干净，不能出现私用区字符。
@@ -85,7 +90,7 @@ def _strip_log_tag(s):
     if '\ue000' not in s:
         return s
     try:
-        from porttool.logtag import strip_tags
+        from porttool.core.logtag import strip_tags
     except Exception:
         return s.replace('\ue000', '').replace('\ue001', '')
     return strip_tags(s)
@@ -197,6 +202,9 @@ def cmd_port(a, log):
     # #70：img 输出无卡刷脚本概念，generate_script 会被自动忽略——显式提示，避免静默
     if genimg and items.get('generate_script'):
         print("【提示】generate_script 仅 zip 输出生效，img 输出下该条目将被忽略（非错误）", file=log)
+    # --magisk-apk 不隐含 --patch-magisk（保持旧壳行为不变），只提示一次
+    if a.magisk_apk and not a.patch_magisk:
+        print("【提示】未指定 --patch-magisk，本次不修补 Magisk", file=log)
 
     print(f"【CLI】方案：{chipset}", file=log)
     print(f"【CLI】输出：{'img镜像' if genimg else 'zip卡刷包'} / 移植源：{source_type}", file=log)
@@ -217,7 +225,7 @@ def cmd_port(a, log):
 # lk 子命令：LK 去警告（scan / patch / verify / restore）
 # ============================================================
 def cmd_lk(a, log):
-    from porttool import LKPatch
+    from porttool.core import LKPatch
     folder = a.folder
     if not folder or not os.path.isdir(folder):
         print(f"【参数错误】固件目录不存在：{folder}", file=log)
@@ -235,6 +243,12 @@ def cmd_lk(a, log):
                                  patch_a=a.patch_a, patch_b=a.patch_b,
                                  auto_backup=a.auto_backup, gen_report=a.gen_report,
                                  inplace=a.inplace)
+        # patch_files 返回 (outputs, blocked, problems) 三元组（恒真），
+        # 必须按内容判断：只有全部镜像都成功输出且无拦截/问题时才算成功。
+        outputs, blocked, problems = ok
+        if problems or blocked:
+            return 2
+        return 0 if outputs else 2
     elif op == 'verify':
         ok = LKPatch.verify_files(folder, log)
     elif op == 'restore':
@@ -249,7 +263,7 @@ def cmd_lk(a, log):
 # decrypt 子命令：OPPO/Realme/OnePlus 固件解密（OFP/OZIP/OPS）
 # ============================================================
 def cmd_decrypt(a, log):
-    from porttool import oppo_decrypt
+    from porttool.core import oppo_decrypt
     fw = a.input
     if not fw or not os.path.isfile(fw):
         print(f"【参数错误】固件不存在：{fw}", file=log)
@@ -268,15 +282,15 @@ def cmd_decrypt(a, log):
 
 
 # ============================================================
-# fscheck 子命令：文件系统自查（复用 fscheck.py）
+# fscheck 子命令：文件系统自查（复用 tools/fscheck.py）
 # ============================================================
 def cmd_fscheck(a, log):
     img = a.image
     if not os.path.isfile(img):
         print(f"【参数错误】镜像不存在：{img}", file=log)
         return 1
-    # fscheck.py 是独立执行脚本，走子进程；cwd 固定在工具目录（mtk-garbage-porttool-master/）保证 import porttool
-    p = subprocess.run([sys.executable, os.path.join(_ROOT, 'fscheck.py'), img],
+    # tools/fscheck.py 是独立执行脚本，走子进程；cwd 固定在工具目录（mtk-garbage-porttool-master/）保证 import porttool
+    p = subprocess.run([sys.executable, os.path.join(_ROOT, 'tools', 'fscheck.py'), img],
                        cwd=_ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace')
     if p.stdout:
         print(p.stdout, file=log)
@@ -329,18 +343,76 @@ def cmd_check_update(a, log):
         return 2
 
 
+def _prescan_lang(argv):
+    """从 argv 预扫描 --lang：位置不敏感（顶层或子命令后、--lang X 或 --lang=X 均可）。
+
+    返回 (剩余参数列表, 语言值或 None, 错误信息或 None)。
+    在 argparse 之前摘除，避免顶层参数必须写在子命令前、以及子 parser 默认值覆盖。
+    """
+    out = []
+    lang = None
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == '--lang':
+            if i + 1 >= n or (isinstance(argv[i + 1], str) and argv[i + 1].startswith('--')):
+                return None, None, '--lang 缺少参数值（可选值见 --help）'
+            lang = argv[i + 1]
+            i += 2
+            continue
+        if tok.startswith('--lang='):
+            val = tok[len('--lang='):]
+            if not val.strip():
+                return None, None, '--lang 缺少参数值（可选值见 --help）'
+            lang = val
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out, lang, None
+
+
 # ============================================================
 # 顶层查询：--chipsets / --items / --version
 # ============================================================
+def _localize_parser(parser, translator):
+    """按当前界面语言翻译 argparse 帮助文案（不改变参数定义与行为）。"""
+    if parser.description:
+        parser.description = translator.translate_text(parser.description)
+    if parser.epilog:
+        parser.epilog = translator.translate_text(parser.epilog)
+    for action in parser._actions:
+        if action.help:
+            action.help = translator.translate_text(action.help)
+        if isinstance(action, argparse._SubParsersAction):
+            for pseudo in getattr(action, '_choices_actions', []) or []:
+                if getattr(pseudo, 'help', None):
+                    pseudo.help = translator.translate_text(pseudo.help)
+            for sub in action.choices.values():
+                _localize_parser(sub, translator)
+
+
 def main(argv=None):
     import sys
     if sys.version_info < (3, 10):
         sys.stderr.write("[错误] 需要 Python 3.10+，当前：%s\n" % sys.version.split()[0])
         return 1
+    # ---- 多语言：可选 --lang（不传默认简体中文，行为与旧版一致）----
+    from porttool import translator as _translator
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    clean_argv, lang_value, lang_err = _prescan_lang(raw_argv)
+    if lang_err:
+        print("【参数错误】%s" % lang_err, file=sys.stderr)
+        return 1
+    if lang_value is not None:
+        _translator.set_language(lang_value)
+    else:
+        _translator.set_language('zh-CN')
     # 延迟 import：确保低版本 Python 在版本探测后才会碰到 match-case 语法
     global support_chipset_portstep, global_flags, portutils, tool_version, tool_author
-    from porttool.configs import support_chipset_portstep, global_flags
-    from porttool.utils import portutils, tool_version, tool_author
+    from porttool.core.configs import support_chipset_portstep, global_flags
+    from porttool.core.utils import portutils, tool_version, tool_author
     p = argparse.ArgumentParser(
         prog='porttool_cli',
         description='MTK 低端机移植工具命令行桥接入口（供其它平台 UI 壳调用）')
@@ -348,6 +420,10 @@ def main(argv=None):
     p.add_argument('--items', action='store_true', help='列出指定方案的全部移植条目（需 --chipset）')
     p.add_argument('--chipset', default='', help='方案名（--items 查询 / 移植时使用）')
     p.add_argument('--version', action='store_true', help='输出版本号')
+    p.add_argument('--list-languages', action='store_true', help='列出支持的语言代码（每行一个）')
+    p.add_argument('--lang', metavar='CODE', default=None,
+                   help='界面与日志语言（可选，默认 zh-CN；支持 %s；不传保持简体中文；位置不敏感）'
+                        % ', '.join(_translator.available_languages()))
 
     sub = p.add_subparsers(dest='cmd', metavar='{port,lk,decrypt,fscheck,check-update}')
 
@@ -373,7 +449,7 @@ def main(argv=None):
     # lk
     sl = sub.add_parser('lk', help='LK 去警告')
     sl.add_argument('lk_op', metavar='op', choices=['scan', 'patch', 'verify', 'restore'], help='操作')
-    sl.add_argument('--folder', required=True, help='固件目录（GeekFlashTool readback 目录）')
+    sl.add_argument('--folder', required=True, help='固件目录（含 lk.img / lk2.img / lk.bin 等 LK 镜像，可来自刷机工具或固件包）')
     sl.add_argument('--patch-a', action='store_true', help='patch：补丁A（去橙/红警告并追加5秒延时）')
     sl.add_argument('--patch-b', action='store_true', help='patch：补丁B（清空警告文本）')
     sl.add_argument('--auto-backup', action='store_true', help='patch：自动备份原镜像（CLI 默认不备份，建议显式开启；GUI 默认开启）')
@@ -399,8 +475,10 @@ def main(argv=None):
                     help='输出类型：img（默认，展开并转换成分区镜像）| zip（OZIP 直接输出解密后的卡刷包，不展开）')
     sd.add_argument('--log-file', default='', help='额外日志文件')
 
+    _localize_parser(p, _translator)
+
     try:
-        a = p.parse_args(argv)
+        a = p.parse_args(clean_argv)
     except SystemExit as e:
         # argparse 内建错误（未知子命令/缺参数）默认退出码 2，统一为 1=参数错误
         if e.code == 2:
@@ -411,13 +489,17 @@ def main(argv=None):
     if a.version:
         print(tool_version)
         return 0
+    if a.list_languages:
+        for code in _translator.available_languages():
+            print(code)
+        return 0
     if a.chipsets:
         for name in support_chipset_portstep:
             print(name)
         return 0
     if a.items:
         if a.chipset not in support_chipset_portstep:
-            print(f"【参数错误】未知方案：{a.chipset}", file=sys.stdout)
+            print(_translator.translate_text(f"【参数错误】未知方案：{a.chipset}"), file=sys.stdout)
             return 1
         cfg = support_chipset_portstep[a.chipset]
         keys = list(cfg.get('flags', {}).keys())

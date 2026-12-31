@@ -1,5 +1,5 @@
 # update.py — 更新检查功能模块（网络请求、版本解析、内容拉取、markdown 渲染）
-# 由 ui.py 调用，ui.py 只负责窗口与交互
+# 由 tk_ui.py / Qt UI 调用，界面层只负责窗口与交互
 import urllib.request
 import json
 import base64
@@ -12,8 +12,12 @@ import tempfile
 import time
 import webbrowser
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from html import escape as _html_escape
 from pathlib import Path
-from tkinter import END
+
+# 兼容旧 Tk 代码里的 END 字面量（Tk Text 的 END 本身就是字符串 'end'）
+END = 'end'
 
 # 更新源配置
 UPDATE_SOURCES = {
@@ -28,6 +32,12 @@ UPDATE_SOURCES = {
         'api': 'https://gitee.com/api/v5/repos/Q3368436451/mtk-garbage-porttool-master/releases/tags/{tag}',
         'url_key': 'update_url_2',
     },
+}
+AUTO_SOURCE = '自动检测'
+UPDATE_SOURCE_CHOICES = (AUTO_SOURCE, 'GitHub', 'Gitee')
+NOTICE_URLS = {
+    'GitHub': 'https://raw.githubusercontent.com/LJY-33684/mtk-garbage-porttool-master/main/notice.md',
+    'Gitee': 'https://gitee.com/Q3368436451/mtk-garbage-porttool-master/raw/main/notice.md',
 }
 UPDATE_TIMEOUT = 30  # 秒
 _UA = "MTK-PortTool"
@@ -61,79 +71,226 @@ def version_status(remote, local):
 
 class UpdateResult:
     """更新检查结果对象（线程安全，只读数据）"""
-    __slots__ = ('ok', 'tag', 'body', 'download_url', 'sha256', 'reason')
+    __slots__ = ('ok', 'tag', 'body', 'download_url', 'sha256', 'reason', 'source', 'note')
 
-    def __init__(self, ok=False, tag=None, body='', download_url=None, sha256=None, reason=''):
+    def __init__(self, ok=False, tag=None, body='', download_url=None, sha256=None,
+                 reason='', source=None, note=''):
         self.ok = ok
         self.tag = tag
         self.body = body
         self.download_url = download_url
         self.sha256 = sha256
         self.reason = reason
+        self.source = source
+        self.note = note
+
+
+class NoticeResult:
+    """公告拉取结果对象。"""
+    __slots__ = ('ok', 'text', 'source', 'reason')
+
+    def __init__(self, ok=False, text='', source=None, reason=''):
+        self.ok = ok
+        self.text = text
+        self.source = source
+        self.reason = reason
+
+
+def _error_reason(exc):
+    """把网络/解析异常转成界面友好的中文原因。"""
+    text = str(exc)
+    if text in ('版本信息格式错误',):
+        return text
+    low = text.lower()
+    if 'timed out' in low or 'timeout' in low:
+        return '网络超时'
+    return '网络错误: %s' % text
+
+
+def _parse_latest_text(raw):
+    """解析 latest_version.txt，返回 (tag, urls, sha256)。"""
+    tag = None
+    sha256 = None
+    all_urls = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        m = re.match(r'latest_version\s*=\s*(.+?)\s*$', line)
+        if m:
+            tag = m.group(1).strip().strip('"').strip("'")
+        m = re.match(r'(update_url(?:_\d+)?)\s*=\s*(.+?)\s*$', line)
+        if m:
+            all_urls[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+        m = re.match(r'update_sha256\s*=\s*(.+?)\s*$', line)
+        if m:
+            sha256 = m.group(1).strip().strip('"').strip("'").lower()
+    return tag, all_urls, sha256
+
+
+def _localize_reason(text):
+    """将单个错误原因按当前界面语言渲染，避免复合原因拼接后漏翻。"""
+    try:
+        from .. import translator
+        return translator.translate_text(str(text))
+    except Exception:
+        return str(text)
+
+
+def _fetch_latest_meta(source, timeout=UPDATE_TIMEOUT):
+    """请求指定源的 latest_version.txt 并返回解析后的元数据。"""
+    src_cfg = UPDATE_SOURCES[source]
+    # GitHub 优先用 contents API（无 CDN 缓存，修改后立即可见），失败降级 raw
+    raw = None
+    if source == 'GitHub' and 'contents_api' in src_cfg:
+        try:
+            req_c = urllib.request.Request(src_cfg['contents_api'], headers={
+                "User-Agent": _UA, "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req_c, timeout=timeout) as resp_c:
+                file_data = json.loads(resp_c.read().decode("utf-8"))
+                raw = base64.b64decode(file_data['content']).decode("utf-8-sig")
+        except Exception:
+            raw = None
+    if raw is None:
+        req = urllib.request.Request(src_cfg['raw'], headers={"User-Agent": _UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8-sig")
+    tag, all_urls, sha256 = _parse_latest_text(raw)
+    if not tag:
+        raise ValueError('版本信息格式错误')
+    return {'source': source, 'tag': tag, 'urls': all_urls, 'sha256': sha256}
+
+
+def _result_from_meta(source, meta, timeout=UPDATE_TIMEOUT):
+    """按选定的更新源组装 UpdateResult（附带该源的发行版说明）。"""
+    src_cfg = UPDATE_SOURCES[source]
+    # 选择对应源的下载链接
+    download_url = meta['urls'].get(src_cfg['url_key']) or meta['urls'].get('update_url')
+    # 获取更新内容：直接走 releases API（#73：不依赖仓库内 update_notes/ 目录）
+    body = fetch_release_body(src_cfg, meta['tag'], timeout)
+    return UpdateResult(
+        ok=True,
+        tag=meta['tag'],
+        body=body,
+        download_url=download_url,
+        sha256=meta['sha256'],
+        source=source,
+    )
+
+
+def fetch_auto_update_info(timeout=UPDATE_TIMEOUT):
+    """自动检测更新：同时查询 GitHub / Gitee，选择版本更高的仓库。
+
+    规则：
+    - 两端版本相同：默认使用 Gitee 下载；
+    - 某端版本更高：使用版本更高的仓库；
+    - 只有一端可用：使用可用的一端；
+    - 两端都失败：返回 ok=False，并在 reason 中分别说明原因。
+    """
+    result = UpdateResult()
+    metas = {}
+    errors = {}
+
+    def _one(src):
+        try:
+            return src, _fetch_latest_meta(src, timeout), None
+        except Exception as exc:  # noqa: BLE001
+            return src, None, exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(_one, s) for s in ('GitHub', 'Gitee')]
+        for fut in futures:
+            src, meta, err = fut.result()
+            if meta is not None:
+                metas[src] = meta
+            else:
+                errors[src] = _error_reason(err)
+
+    if not metas:
+        result.reason = 'GitHub: %s; Gitee: %s' % (
+            _localize_reason(errors.get('GitHub', '不可用')),
+            _localize_reason(errors.get('Gitee', '不可用')))
+        return result
+
+    if len(metas) == 2:
+        gh_tag = metas['GitHub']['tag']
+        gitee_tag = metas['Gitee']['tag']
+        cmp_result = compare_versions(gitee_tag, gh_tag)
+        if cmp_result is None:
+            chosen = 'Gitee'
+            note = '自动检测：版本无法比较，默认使用 Gitee'
+        elif cmp_result > 0:
+            chosen = 'Gitee'
+            note = '自动检测：Gitee 版本更高（%s > %s）' % (gitee_tag, gh_tag)
+        elif cmp_result < 0:
+            chosen = 'GitHub'
+            note = '自动检测：GitHub 版本更高（%s > %s）' % (gh_tag, gitee_tag)
+        else:
+            chosen = 'Gitee'
+            note = '自动检测：两端版本相同（%s），默认使用 Gitee' % gitee_tag
+    else:
+        chosen = next(iter(metas))
+        other = 'GitHub' if chosen == 'Gitee' else 'Gitee'
+        note = '自动检测：%s 不可用（%s），使用 %s' % (
+            other, errors.get(other, '不可用'), chosen)
+
+    try:
+        chosen_result = _result_from_meta(chosen, metas[chosen], timeout)
+    except Exception as exc:  # noqa: BLE001
+        result.reason = _error_reason(exc)
+        return result
+    chosen_result.note = note
+
+    # 两端版本相同时，若所选源取不到 release 说明，可尝试另一源补齐说明文本
+    fail_marker = '更新内容获取失败，请前往下载页面查看详情。'
+    if len(metas) == 2 and fail_marker in chosen_result.body:
+        other = 'GitHub' if chosen == 'Gitee' else 'Gitee'
+        if compare_versions(metas[chosen]['tag'], metas[other]['tag']) == 0:
+            alt_body = fetch_release_body(UPDATE_SOURCES[other], metas[other]['tag'], timeout)
+            if fail_marker not in alt_body:
+                chosen_result.body = alt_body
+    return chosen_result
 
 
 def fetch_update_info(source, timeout=UPDATE_TIMEOUT):
     """线程安全：请求对应源 latest_version.txt + 更新内容（markdown）。
 
+    source 取 '自动检测' 时同时查询 GitHub / Gitee 并按规则自动选择。
     返回 UpdateResult：
-      ok=True  时 tag/body/download_url 有效
-      ok=False 时 reason 为失败原因
+      ok=True  时 tag/body/download_url 有效，source 为实际选用的仓库；
+      ok=False 时 reason 为失败原因。
     """
-    src_cfg = UPDATE_SOURCES.get(source, UPDATE_SOURCES['GitHub'])
+    if source in (AUTO_SOURCE, 'auto', 'Auto'):
+        return fetch_auto_update_info(timeout)
+    src_name = source if source in UPDATE_SOURCES else 'GitHub'
     result = UpdateResult()
     try:
-        # 1. 请求对应源的 latest_version.txt
-        # GitHub 优先用 contents API（无 CDN 缓存，修改后立即可见），失败降级 raw
-        raw = None
-        if source == 'GitHub' and 'contents_api' in src_cfg:
-            try:
-                req_c = urllib.request.Request(src_cfg['contents_api'], headers={"User-Agent": _UA, "Accept": "application/vnd.github+json"})
-                with urllib.request.urlopen(req_c, timeout=timeout) as resp_c:
-                    file_data = json.loads(resp_c.read().decode("utf-8"))
-                    raw = base64.b64decode(file_data['content']).decode("utf-8-sig")
-            except Exception:
-                raw = None
-        if raw is None:
-            req = urllib.request.Request(src_cfg['raw'], headers={"User-Agent": _UA})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8-sig")
-
-        # 2. 解析 latest_version.txt（支持有引号/无引号、update_url/update_url_1/update_url_2）
-        tag = None
-        sha256 = None
-        all_urls = {}
-        for line in raw.splitlines():
-            line = line.strip()
-            m = re.match(r'latest_version\s*=\s*(.+?)\s*$', line)
-            if m:
-                tag = m.group(1).strip().strip('"').strip("'")
-            m = re.match(r'(update_url(?:_\d+)?)\s*=\s*(.+?)\s*$', line)
-            if m:
-                all_urls[m.group(1)] = m.group(2).strip().strip('"').strip("'")
-            m = re.match(r'update_sha256\s*=\s*(.+?)\s*$', line)
-            if m:
-                sha256 = m.group(1).strip().strip('"').strip("'").lower()
-
-        if not tag:
-            result.reason = "版本信息格式错误"
-        else:
-            # 选择对应源的下载链接
-            download_url = all_urls.get(src_cfg['url_key']) or all_urls.get('update_url')
-            # 3. 获取更新内容：直接走 releases API（#73：不依赖仓库内 update_notes/ 目录，避免结构约束与无效 404 请求）
-            body = fetch_release_body(src_cfg, tag, timeout)
-            result.ok = True
-            result.tag = tag
-            result.body = body
-            result.download_url = download_url
-            result.sha256 = sha256
-
-    except Exception as e:
-        err_str = str(e).lower()
-        if "timed out" in err_str or "timeout" in err_str:
-            result.reason = "网络超时"
-        else:
-            result.reason = f"网络错误: {e}"
+        meta = _fetch_latest_meta(src_name, timeout)
+        result = _result_from_meta(src_name, meta, timeout)
+        result.source = src_name
+    except Exception as exc:  # noqa: BLE001
+        result.reason = _error_reason(exc)
     return result
+
+
+def fetch_notice(source=AUTO_SOURCE, timeout=UPDATE_TIMEOUT):
+    """拉取仓库 notice.md 公告；自动检测时按 Gitee -> GitHub 回退。"""
+    if source in (AUTO_SOURCE, 'auto', 'Auto'):
+        order = ('Gitee', 'GitHub')
+    else:
+        order = (source,) if source in NOTICE_URLS else ('Gitee', 'GitHub')
+    errors = []
+    for name in order:
+        url = NOTICE_URLS.get(name)
+        if not url:
+            continue
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                text = resp.read().decode('utf-8-sig')
+            return NoticeResult(ok=True, text=text, source=name)
+        except Exception as exc:  # noqa: BLE001
+            errors.append('%s: %s' % (name, _localize_reason(_error_reason(exc))))
+    return NoticeResult(
+        ok=False, reason='; '.join(errors) or _localize_reason('未配置公告地址'))
 
 
 def fetch_release_body(src_cfg, tag, timeout=UPDATE_TIMEOUT):
@@ -202,11 +359,37 @@ def download_update(url, dest_path, progress=None, timeout=180, expected_sha256=
     return str(dest_path)
 
 
+def verify_update_sha256(zip_path, expected_sha256):
+    """独立校验已下载更新包的 SHA256，返回实际值。
+
+    期望值来自下载源自己的 latest_version.txt（update_sha256）：从 Gitee
+    下载就与 Gitee 提供的值比较，从 GitHub 下载就与 GitHub 提供的值比较。
+    缺少或格式不合法的期望值视为校验失败，避免静默跳过校验。
+    """
+    expected = (expected_sha256 or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("更新源未提供有效的 SHA256 校验值")
+    digest = hashlib.sha256()
+    with open(zip_path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected:
+        raise ValueError(
+            f"更新包 SHA256 不匹配：期望 {expected}，实际 {actual}"
+        )
+    return actual
+
+
 def stage_update(zip_path):
     """校验并解压更新包到临时目录，返回解压后的 mtk-garbage-porttool-master 根目录。
 
     安全约束：拒绝绝对路径、.. 路径穿越和非预期顶层目录；必须包含 main.py、
-    porttool/utils.py 和 run.bat，避免把损坏包/错包覆盖到程序目录。
+    porttool/core/utils.py 和 run.bat，避免把损坏包/错包覆盖到程序目录。
+    （兼容旧版更新包：也接受 ``porttool/utils.py`` 作为存在标记。）
     """
     zip_path = Path(zip_path)
     if not zip_path.is_file():
@@ -232,6 +415,9 @@ def stage_update(zip_path):
                 with z.open(info) as src, open(target, "wb") as dst:
                     shutil.copyfileobj(src, dst)
                 mode = (info.external_attr >> 16) & 0o777
+                if rel in ("run.sh", "cnfix.sh") or rel.startswith("bin/linux/"):
+                    # 兼容旧包/DOS 属性包：Linux 启动脚本与随包二进制必须有执行位
+                    mode = (mode or 0o755) | 0o111
                 if mode:
                     try:
                         os.chmod(target, mode)
@@ -242,10 +428,13 @@ def stage_update(zip_path):
         raise
 
     app_root = stage_root
-    for required in ("main.py", "run.bat", "porttool/utils.py"):
+    for required in ("main.py", "run.bat"):
         if not (app_root / required).is_file():
             shutil.rmtree(stage_root, ignore_errors=True)
             raise ValueError(f"更新包缺少必要文件：{required}")
+    if not (app_root / "porttool/core/utils.py").is_file() and not (app_root / "porttool/utils.py").is_file():
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise ValueError("更新包缺少必要文件：porttool/core/utils.py")
     return str(app_root)
 
 
@@ -366,7 +555,7 @@ def launch_update_installer(stage_root, zip_path=None, wait_pid=None):
     （#40）；未给出时退回固定等待。失败时 Windows 端用记事本弹出错误日志，
     不再只有静默的 %TEMP% 日志。
     """
-    app_root = Path(__file__).resolve().parent.parent
+    app_root = Path(__file__).resolve().parent.parent.parent
     stage_root = Path(stage_root)
     backup_root = prepare_update_backup(app_root, Path(str(app_root) + ".backup"))
     zip_path = str(zip_path) if zip_path else ""
@@ -503,6 +692,147 @@ def launch_update_installer(stage_root, zip_path=None, wait_pid=None):
             close_fds=True,
         )
     return str(script)
+
+
+_MD_DEFAULT_COLORS = {
+    'heading': '#1F2937',
+    'code_bg': '#EEF2F7',
+    'code_text': '#B45309',
+    'pre_bg': '#F1F5F9',
+    'pre_text': '#334155',
+    'hr': '#E2E8F0',
+    'quote_border': '#B9C7DC',
+    'quote_text': '#64748B',
+    'link': '#3B78E7',
+}
+
+
+def _md_inline(text, colors=None):
+    """把一行 markdown 行内语法转成 Qt 富文本可用的安全 HTML。"""
+    c = colors or _MD_DEFAULT_COLORS
+    s = _html_escape(text)
+    # 链接（仅接受 http/https，避免 javascript: 等协议）
+    s = re.sub(
+        r'\[([^\]]+)\]\((https?://[^)\s]+)\)',
+        r'<a href="\2" style="color:%s; text-decoration:none;">\1</a>' % c['link'],
+        s,
+    )
+    # 粗体与行内代码
+    s = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', s)
+    s = re.sub(
+        r'`([^`]+)`',
+        lambda m: (
+            '<span style="font-family:Consolas,monospace; background-color:%s; '
+            'color:%s;">&nbsp;%s&nbsp;</span>' % (c['code_bg'], c['code_text'], m.group(1))
+        ),
+        s,
+    )
+    return s
+
+
+def markdown_to_html(markdown_text, colors=None):
+    """把公告/更新说明等简单 Markdown 转成 HTML 片段（供 Qt QTextBrowser 显示）。
+
+    ``colors`` 为 None 时使用浅色默认值；Qt 界面传入当前主题的 ``theme.md_palette()``，
+    确保深色模式下标题、行内代码、代码块、分隔线与引用块不再出现硬编码的白底/深字。
+    """
+    if not markdown_text:
+        return ''
+    c = colors or _MD_DEFAULT_COLORS
+    out = []
+    paragraph = []
+    list_items = []
+    list_tag = None
+    in_code = False
+    code_lines = []
+
+    def flush_paragraph():
+        if paragraph:
+            out.append('<p style="margin:6px 0; line-height:150%%;">%s</p>' %
+                       '<br>'.join(_md_inline(x, c) for x in paragraph))
+            paragraph.clear()
+
+    def flush_list():
+        nonlocal list_tag
+        if list_items and list_tag:
+            out.append('<%s style="margin:4px 0 8px 18px; line-height:150%%;">%s</%s>' % (
+                list_tag,
+                ''.join('<li>%s</li>' % _md_inline(x, c) for x in list_items),
+                list_tag,
+            ))
+        list_items.clear()
+        list_tag = None
+
+    for raw_line in markdown_text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+        stripped = raw_line.strip()
+        if stripped.startswith('```'):
+            flush_paragraph()
+            flush_list()
+            if in_code:
+                body = _html_escape('\n'.join(code_lines))
+                out.append(
+                    '<pre style="margin:6px 0; padding:8px 10px; background-color:%s; '
+                    'color:%s; font-family:Consolas,monospace; font-size:9pt;">%s</pre>'
+                    % (c['pre_bg'], c['pre_text'], body))
+                code_lines.clear()
+            in_code = not in_code
+            continue
+        if in_code:
+            code_lines.append(raw_line)
+            continue
+        if not stripped:
+            flush_paragraph()
+            flush_list()
+            continue
+        m = re.match(r'^(#{1,4})\s+(.*)$', stripped)
+        if m:
+            flush_paragraph()
+            flush_list()
+            level = len(m.group(1))
+            sizes = {1: '17pt', 2: '14.5pt', 3: '12pt', 4: '10.5pt'}
+            out.append('<h%d style="margin:10px 0 5px 0; color:%s; font-size:%s;">%s</h%d>' % (
+                level, c['heading'], sizes[level], _md_inline(m.group(2), c), level))
+            continue
+        if re.match(r'^(-{3,}|\*{3,}|_{3,})$', stripped):
+            flush_paragraph()
+            flush_list()
+            out.append('<hr style="color:%s; height:1px;">' % c['hr'])
+            continue
+        m = re.match(r'^[-*+]\s+(.*)$', stripped)
+        if m:
+            flush_paragraph()
+            if list_tag and list_tag != 'ul':
+                flush_list()
+            list_tag = 'ul'
+            list_items.append(m.group(1))
+            continue
+        m = re.match(r'^\d+[.)]\s+(.*)$', stripped)
+        if m:
+            flush_paragraph()
+            if list_tag and list_tag != 'ol':
+                flush_list()
+            list_tag = 'ol'
+            list_items.append(m.group(1))
+            continue
+        if stripped.startswith('>'):
+            flush_paragraph()
+            flush_list()
+            content = re.sub(r'^>\s?', '', stripped)
+            out.append(
+                '<p style="margin:5px 0; padding-left:10px; border-left:3px solid %s; '
+                'color:%s;">%s</p>' % (c['quote_border'], c['quote_text'], _md_inline(content, c)))
+            continue
+        paragraph.append(stripped)
+
+    flush_paragraph()
+    flush_list()
+    if in_code and code_lines:
+        body = _html_escape('\n'.join(code_lines))
+        out.append(
+            '<pre style="margin:6px 0; padding:8px 10px; background-color:%s; '
+            'color:%s; font-family:Consolas,monospace; font-size:9pt;">%s</pre>'
+            % (c['pre_bg'], c['pre_text'], body))
+    return ''.join(out)
 
 
 def render_markdown(text_widget, markdown_text):

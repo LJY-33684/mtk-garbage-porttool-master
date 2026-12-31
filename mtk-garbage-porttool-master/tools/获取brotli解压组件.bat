@@ -4,8 +4,8 @@ set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 setlocal enabledelayedexpansion
 title 获取 brotli 解压组件
 
-set "ROOT=%~dp0"
-set "DST=%ROOT%bin\win\x86_64"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+set "DST=%ROOT%\bin\win\x86_64"
 set "ZIP=%TEMP%\brotli_porttool.zip"
 set "EX=%TEMP%\brotli_porttool_ex"
 

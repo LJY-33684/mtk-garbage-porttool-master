@@ -1,13 +1,13 @@
 # 第三方版权声明 / Third-Party Notices
 
 本工具（mtk-garbage-porttool）主体以 **GNU General Public License v3.0（GPL-3.0）** 发布。
-在遵循 GPL-3.0 的前提下，本工具包含以下采用 **MIT License** 的第三方开源组件。MIT 与 GPL-3.0 兼容。
+本工具随源码/发行包包含以下第三方开源组件；各组件许可证与兼容性说明见对应条目（含 MIT、Apache-2.0、GPL-3.0、LGPL-3.0、BSD-2-Clause、PSF License 等；存在兼容性注意事项的条目已单独注明）。
 
 ---
 
 ## 1. OPPO/Realme/OnePlus 固件解密逻辑
 
-本工具的 `porttool/oppo_decrypt.py` 合并、修改自以下由 **B. Kerler** 编写的 MIT 许可组件（合并文件头已保留原版权行并注明 Modified by）：
+本工具的 `porttool/core/oppo_decrypt.py` 合并、修改自以下由 **B. Kerler** 编写的 MIT 许可组件（合并文件头已保留原版权行并注明 Modified by）：
 
 | 原文件 | 功能 | 版权 |
 |---|---|---|
@@ -19,7 +19,7 @@
 
 ## 2. pyaes（纯 Python AES 实现）
 
-- 位置：`porttool/pyaes/`
+- 位置：`porttool/vendor/pyaes/`
 - 版本：1.6.1（未改动，随附其 `LICENSE.txt`）
 - 版权：Copyright (c) 2014 Richard Moore
 - 用途：在未检测到 openssl 时作为 AES 解密的内置兜底后端。
@@ -29,7 +29,7 @@
 
 - 位置：
   - Windows 二进制：`bin/win/x86_64/brotli.exe`（Google 官方 Windows 静态版，随包分发）
-  - Python 库：`porttool/_vendor_brotli/`（官方 PyPI wheel 解包，cp312/cp313/cp314 × Windows/Linux，按解释器 ABI 自动匹配）
+  - Python 库：`porttool/vendor/_vendor_brotli/`（官方 PyPI wheel 解包，cp312/cp313/cp314/cp315 × Windows/Linux，按解释器 ABI 自动匹配）
 - 版本：1.2.0
 - 版权：Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors（MIT License）
 - 用途：OPPO/Realme/OnePlus 固件解密 img 输出时解压 `system/vendor.new.dat.br`（Android 9+ 固件）；zip 输出与 Android 8 以下老固件不使用
@@ -40,7 +40,7 @@
 - 位置：`bin/win/x86_64/`：`openssl.exe` + `libeay32.dll` + `ssleay32.dll` + `cygwin1.dll`（Cygwin 运行库，openssl 依赖，四件套随包分发）
 - 版本：1.0.2u（20 Dec 2019，Windows x64 Cygwin 构建）
 - 版权：Copyright (c) 1998-2019 The OpenSSL Project（OpenSSL License + SSLeay License，双许可）
-- 用途：OPPO/Realme/OnePlus 固件解密（AES-CFB128/ECB）的首选加速后端；未检测到时自动回落到内置纯 Python 的 `porttool/pyaes/`
+- 用途：OPPO/Realme/OnePlus 固件解密（AES-CFB128/ECB）的首选加速后端；未检测到时自动回落到内置纯 Python 的 `porttool/vendor/pyaes/`
 - 来源：<https://www.openssl.org/source/>（Windows 构建自 Shining Light Productions，<https://slproweb.com/products/Win32OpenSSL.html>）
 - 注：OpenSSL 许可与本项目采用的 GPL-3.0 存在历史兼容性争议（广告条款），本组件随包分发仅为功能加速；因存在纯 Python 兜底（pyaes），使用方若需纯 GPL 合规分发可自行移除本组件，功能不受影响。
 
@@ -69,6 +69,39 @@
 - 用途：openssl.exe（Cygwin 构建）运行所需的 POSIX 兼容运行库
 - 来源：<https://cygwin.com/>
 - 注：LGPL-3.0 允许随商业/闭源程序再分发；本工具以 GPL-3.0 发布，兼容。源码获取见 Cygwin 项目官网
+
+## 8. Python 3.15.3 嵌入式运行时（PSF License-2.0）
+
+- 位置：`bin/win/python315/`（官方 Windows x64 embeddable 发行包）
+- 版本：Python 3.15.3（含 `python315.dll`、解释器、标准库及随官方分发的运行库；`bin/win/python315/LICENSE.txt` 为 Python PSF License）
+- 版权：Copyright (c) Python Software Foundation 及其他贡献者（PSF License Version 2）
+- 用途：Windows 发行包免安装运行本工具与 PyQt6 界面（`run.bat` 优先使用）
+- 来源：<https://www.python.org/downloads/windows/>
+- 附带组件：官方 embeddable 同时携带 Tcl/Tk 9.0（`tcl90.dll`、`tcl9tk90.dll`、`_tkinter.pyd`、`Lib/tkinter/`，Tcl/Tk License）、zlib（`zlib1.dll`，zlib License）、OpenSSL 3（`libssl-3.dll`、`libcrypto-3.dll`，Apache-2.0）及 SQLite、libffi、libtommath、expat、bzip2、xz、zstd 等运行库，均遵循其各自许可证；相关许可与版权说明以 Python 官方发行包和对应项目发布页为准。
+
+## 9. PyQt6 / PyQt6-Qt6 / PyQt6-sip（Windows 界面运行时）
+
+- 位置：`bin/win/python315/Lib/site-packages/`（下表路径均相对该目录，随包保留原始许可证文件）
+- 用途：Windows 发行包默认图形界面（PyQt6）；Linux 缺 PyQt6 时回退旧 Tk 界面
+- 来源：<https://www.riverbankcomputing.com/software/pyqt/> / <https://pypi.org/project/PyQt6/>
+
+| 组件 | 版本 | 位置 | 许可证 | 版权 / 许可文本 |
+|---|---|---|---|---|
+| PyQt6 | 6.12.2 | `PyQt6/` | GPL-3.0-only（或 Riverbank 商业许可） | Copyright (c) Riverbank Computing Limited；`pyqt6-6.12.2.dist-info/licenses/LICENSE` |
+| PyQt6-Qt6 | 6.12.1 | `PyQt6/Qt6/` | LGPL-3.0 | Copyright (c) The Qt Company Ltd. 及贡献者；`pyqt6_qt6-6.12.1.dist-info/LICENSE` |
+| PyQt6-sip | 13.13.2 | `PyQt6/sip.cp315-win_amd64.pyd` | BSD-2-Clause | Copyright (c) Phil Thompson / Riverbank Computing；`pyqt6_sip-13.13.2.dist-info/licenses/LICENSE` |
+
+- 注：PyQt6 以 GPL-3.0-only 许可随本 GPL-3.0 工具分发，许可兼容；Qt6 运行库按 LGPL-3.0 随包动态链接分发，许可文本与版权声明保留在 `PyQt6/Qt6/` 及上述 dist-info 中。若需闭源/非 GPL 分发，须自行向 Riverbank 获取商业许可并遵守 Qt LGPL-3.0 条款。
+
+## 10. AI 模型标识（协作 AI 栏目）
+
+- 位置：`porttool/assets/ai/`（`ai_doubao.png`、`ai_deepseek.svg`、`ai_glm.svg`、`ai_minimax.svg`）
+- 来源：
+  - `ai_doubao.png`：豆包 C 端官方虚拟形象的 App 图标（App Store 官方条目图标，去白底并缩放为 256×256 PNG），版权归字节跳动所有；
+  - `ai_deepseek.svg`、`ai_glm.svg`、`ai_minimax.svg`：`@lobehub/icons-static-svg` 1.107.0（MIT License，<https://github.com/lobehub/lobe-icons>）收录的模型/品牌标识矢量；为统一圆形头像底座做了居中缩放、底色及填充色排版，矢量轮廓未改动。
+- 用途：仅在「设置 → 关于 → 作者与贡献者 → 协作AI」栏目中标识开发阶段使用的 AI 模型来源，点击后跳转对应官网。
+- 商标说明：豆包、DeepSeek、GLM、MiniMax 及相关名称、图标为字节跳动、深度求索、智谱、稀宇科技等各自权利人的商标或品牌资产，本工具仅作指示性使用，不代表与上述公司存在合作、赞助或背书关系。
+- 许可：图标集合本身以 MIT License 分发，许可文本见本文件下方「The MIT License」。
 
 ---
 

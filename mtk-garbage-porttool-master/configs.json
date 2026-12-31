@@ -36,7 +36,7 @@
             "replace_power": false,
             "replace_bluetooth": false,
             "replace_vibrator": false,
-            "replace_thermal": false,
+            "replace_thermal": true,
             "single_simcard": false,
             "dual_simcard": false,
             "fit_density": true,
@@ -142,6 +142,7 @@
                 "vendor/lib/hw/vibrator.*"
             ],
             "thermal": [
+                "system/etc/.tp",
                 "vendor/etc/.tp"
             ],
             "wifi": [
@@ -291,7 +292,8 @@
             "set_cn_servers": true,
             "use_custom_update-binary": true,
             "replace_camera": false,
-            "replace_cameracustom": false
+            "replace_cameracustom": false,
+            "replace_thermal": true
         },
         "replace": {
             "kernel": [
@@ -326,6 +328,10 @@
             ],
             "wifi": [
                 "etc/wifi"
+            ],
+            "thermal": [
+                "system/etc/.tp",
+                "vendor/etc/.tp"
             ],
             "camera": [
                 "lib/hw/camera.*",
@@ -377,7 +383,7 @@
             "replace_power": false,
             "replace_bluetooth": false,
             "replace_vibrator": false,
-            "replace_thermal": false,
+            "replace_thermal": true,
             "replace_camera": false,
             "replace_camera_ext": false,
             "replace_cameracustom": false,
@@ -503,6 +509,7 @@
                 "vendor/lib/hw/vibrator.*"
             ],
             "thermal": [
+                "system/etc/.tp",
                 "vendor/etc/.tp"
             ],
             "wifi": [
@@ -704,7 +711,7 @@
             "replace_power": false,
             "replace_bluetooth": false,
             "replace_vibrator": false,
-            "replace_thermal": false,
+            "replace_thermal": true,
             "replace_camera": false,
             "replace_cameracustom": false,
             "single_simcard": false,
@@ -824,6 +831,7 @@
                 "vendor/lib/hw/vibrator.*"
             ],
             "thermal": [
+                "system/etc/.tp",
                 "vendor/etc/.tp"
             ],
             "camera": [
@@ -908,7 +916,7 @@
             "replace_power": false,
             "replace_bluetooth": false,
             "replace_vibrator": false,
-            "replace_thermal": false,
+            "replace_thermal": true,
             "replace_camera": true,
             "replace_cameracustom": false,
             "change_platform": false,
@@ -1001,6 +1009,7 @@
                 "vendor/lib/hw/vibrator.*"
             ],
             "thermal": [
+                "system/etc/.tp",
                 "vendor/etc/.tp"
             ],
             "wifi": [
@@ -1099,7 +1108,7 @@
             "replace_power": false,
             "replace_bluetooth": false,
             "replace_vibrator": false,
-            "replace_thermal": false,
+            "replace_thermal": true,
             "replace_camera": true,
             "replace_cameracustom": false,
             "change_platform": true,
@@ -1252,6 +1261,7 @@
                 "vendor/lib64/hw/vibrator.*"
             ],
             "thermal": [
+                "system/etc/.tp",
                 "vendor/etc/.tp"
             ],
             "wifi": [
@@ -1580,6 +1590,7 @@
                 "vendor/lib/hw/vibrator.*"
             ],
             "thermal": [
+                "system/etc/.tp",
                 "vendor/etc/.tp",
                 "vendor/bin/thermald"
             ],

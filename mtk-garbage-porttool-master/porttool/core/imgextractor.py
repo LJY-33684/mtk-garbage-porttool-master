@@ -2,9 +2,11 @@ import os
 import sys
 import string
 import struct
+import threading
 import traceback
 import shutil
 import re
+from concurrent.futures import ThreadPoolExecutor
 from . import ext4
 
 SPARSE_HEADER_MAGIC = 0xED26FF3A   # Android sparse image 魔数（位于文件偏移 0）
@@ -66,7 +68,11 @@ def is_sparse_image(target):
 
 
 class Extractor(object):
-    def __init__(self, progress_cb=None):
+    # 小于该阈值的小文件继续在主线程按原顺序复制，避免线程调度开销；
+    # 大文件（通常占体积 90% 以上）交给线程池并行读取写出。
+    PARALLEL_MIN_SIZE = 1024 * 1024
+
+    def __init__(self, progress_cb=None, workers=None):
         self.FileName = ""
         self.BASE_DIR = ""
         self.OUTPUT_IMAGE_FILE = ""
@@ -77,14 +83,20 @@ class Extractor(object):
         self.fsconfig = []
         self.warnings = []   # 记录解包过程中跳过/异常的目录，供上层展示
         self.progress_cb = progress_cb
+        self.workers = workers
+        self._progress_lock = threading.Lock()
 
     def _report_progress(self, path, done, total):
-        """向上层报告单文件解包进度；回调异常不能影响解包本身。"""
+        """向上层报告单文件解包进度；回调异常不能影响解包本身。
+
+        并行解包时多个工作线程会同时回调，这里加锁避免日志/进度状态并发写乱。
+        """
         cb = self.progress_cb
         if cb is None:
             return
         try:
-            cb(path, done, total)
+            with self._progress_lock:
+                cb(path, done, total)
         except Exception:
             pass
 
@@ -145,6 +157,70 @@ class Extractor(object):
         fs_config_file = self.FileName + '_fs_config'
         fuking_symbols='\\^$.|?*+(){}[]'
         contexts = self.CONFING_DIR + os.sep + self.FileName + "_file_contexts" #08.05.18
+        try:
+            cpu = os.cpu_count() or 2
+        except Exception:
+            cpu = 2
+        worker_count = self.workers
+        if worker_count is None:
+            # 解包主要瓶颈是磁盘写；实测 2 线程即可吃满写入带宽，
+            # 线程再多反而因争抢 I/O 变慢（SP-S200 raw system.img 基准）。
+            worker_count = 2 if cpu >= 2 else 1
+        try:
+            worker_count = int(worker_count)
+        except (TypeError, ValueError):
+            worker_count = 1
+        worker_count = max(1, worker_count)
+        use_parallel = worker_count > 1
+        executor = ThreadPoolExecutor(max_workers=worker_count) if use_parallel else None
+        futures = []
+        _tls = threading.local()
+        _opened = []
+        _opened_lock = threading.Lock()
+
+        def _worker_volume():
+            # 每个工作线程单独打开镜像并构造 Volume，避免共享 Volume.stream 的
+            # tell/seek/read 竞态（ext4.Volume 的流指针不是线程安全的）。
+            vol = getattr(_tls, 'volume', None)
+            if vol is None:
+                fh = open(self.OUTPUT_IMAGE_FILE, 'rb')
+                try:
+                    vol = ext4.Volume(fh)
+                except BaseException:
+                    fh.close()
+                    raise
+                _tls.fh = fh
+                _tls.volume = vol
+                with _opened_lock:
+                    _opened.append(fh)
+            return vol
+
+        def _copy_large_file(job):
+            inode_idx, file_type, entry_path, file_target, total_size, mode, uid, gid = job
+            vol = _worker_volume()
+            inode = vol.get_inode(inode_idx, file_type)
+            src = inode.open_read()
+            written = 0
+            last_report = 0
+            self._report_progress(entry_path, 0, total_size)
+            with open(file_target, 'wb') as out:
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+                    if written - last_report >= 8 * 1024 * 1024:
+                        self._report_progress(entry_path, written, total_size)
+                        last_report = written
+            if os.name == 'posix':
+                os.chmod(file_target, int(mode, 8))
+                try:
+                    os.chown(file_target, uid, gid)
+                except (PermissionError, OSError):
+                    pass
+            self._report_progress(entry_path, written, total_size)
+
         def scan_dir(root_inode, root_path=""):
             try:
                 entries = list(root_inode.open_dir())
@@ -195,13 +271,15 @@ class Extractor(object):
                     dir_target = self.EXTRACT_DIR + entry_inode_path.replace(' ','_').replace('"','')
                     if not os.path.isdir(dir_target):
                         os.makedirs(dir_target)
+                    scan_dir(entry_inode, entry_inode_path)
                     if os.name == 'posix':
-                        os.chmod(dir_target, int(mode, 8))
+                        # 目录权限必须在递归写完子项后再设置：若原目录为 0555 等
+                        # 无写权限目录，先 chmod 会导致非 root 无法在其下创建文件。
                         try:
                             os.chown(dir_target, uid, gid)
                         except (PermissionError, OSError):
                             pass
-                    scan_dir(entry_inode, entry_inode_path)
+                        os.chmod(dir_target, int(mode, 8))
                     if cap == '' and con == '':
                         tmppath=self.DIR + entry_inode_path
                         if (tmppath).find(' ',1,len(tmppath))>0:
@@ -267,31 +345,27 @@ class Extractor(object):
                                     tmppath=tmppath.replace(fuk_symb, '\\'+fuk_symb)
                                 self.context.append('/%s %s' % (tmppath, con))
                 elif entry_inode.is_file:
-                    src = entry_inode.open_read()
                     total_size = int(getattr(entry_inode.inode, 'i_size', 0) or 0)
-                    written = 0
-                    last_report = 0
-                    self._report_progress(entry_inode_path, 0, total_size)
                     if os.name == 'nt':
                         if entry_name.endswith('/'):
                             entry_name = entry_name[:-1]
                         file_target = self.EXTRACT_DIR + entry_inode_path.replace('/', os.sep).replace(' ','_').replace('"','')
-                        if not os.path.isdir(os.path.dirname(file_target)):
-                            os.makedirs(os.path.dirname(file_target))
-                        with open(file_target, 'wb') as out:
-                            while True:
-                                chunk = src.read(1024 * 1024)
-                                if not chunk:
-                                    break
-                                out.write(chunk)
-                                written += len(chunk)
-                                if written - last_report >= 8 * 1024 * 1024:
-                                    self._report_progress(entry_inode_path, written, total_size)
-                                    last_report = written
-                    if os.name == 'posix':
+                    else:
                         file_target = self.EXTRACT_DIR + entry_inode_path.replace(' ','_').replace('"','')
-                        if not os.path.isdir(os.path.dirname(file_target)):
-                            os.makedirs(os.path.dirname(file_target))
+                    if not os.path.isdir(os.path.dirname(file_target)):
+                        os.makedirs(os.path.dirname(file_target))
+                    if executor is not None and total_size >= self.PARALLEL_MIN_SIZE:
+                        # 大文件交给线程池：每个线程用自己的 Volume 文件句柄读取，
+                        # 主线程继续扫描目录和收集 fs_config/context。
+                        futures.append(executor.submit(
+                            _copy_large_file,
+                            (entry_inode_idx, entry_type, entry_inode_path, file_target,
+                             total_size, mode, uid, gid)))
+                    else:
+                        src = entry_inode.open_read()
+                        written = 0
+                        last_report = 0
+                        self._report_progress(entry_inode_path, 0, total_size)
                         with open(file_target, 'wb') as out:
                             while True:
                                 chunk = src.read(1024 * 1024)
@@ -302,12 +376,13 @@ class Extractor(object):
                                 if written - last_report >= 8 * 1024 * 1024:
                                     self._report_progress(entry_inode_path, written, total_size)
                                     last_report = written
-                        os.chmod(file_target, int(mode, 8))
-                        try:
-                            os.chown(file_target, uid, gid)
-                        except (PermissionError, OSError):
-                            pass
-                    self._report_progress(entry_inode_path, written, total_size)
+                        if os.name == 'posix':
+                            os.chmod(file_target, int(mode, 8))
+                            try:
+                                os.chown(file_target, uid, gid)
+                            except (PermissionError, OSError):
+                                pass
+                        self._report_progress(entry_inode_path, written, total_size)
                     if cap == '' and con == '':
                         tmppath=self.DIR + entry_inode_path
                         if (tmppath).find(' ',1,len(tmppath))>0:
@@ -569,7 +644,24 @@ class Extractor(object):
                 dirlist.append(file_name)
             dirr = self.__file_name(os.path.basename(self.OUTPUT_IMAGE_FILE).split('.')[0]) #11.05.18
             setattr(self, 'DIR', dirr)
-            scan_dir(root)          
+            completed = False
+            try:
+                scan_dir(root)
+                if executor is not None:
+                    for fut in futures:
+                        fut.result()
+                completed = True
+            finally:
+                if executor is not None:
+                    if not completed:
+                        for fut in futures:
+                            fut.cancel()
+                    executor.shutdown(wait=True)
+                for fh in _opened:
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
             for c in self.fsconfig:
                 if dirr == 'vendor':
                     self.fsconfig.insert(0, '/' + ' 0 2000 0755')

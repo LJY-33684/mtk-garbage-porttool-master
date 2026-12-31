@@ -9,7 +9,7 @@
   T4  SELinux init 取证：stock/patched/partial/unknown 四类 verdict
   T5  失败路径：多处特征、非法 -0x50 目标、顶层 insmod 均拒绝改
 
-直接运行：  python -m porttool.test_legacy345
+直接运行：  python -m porttool.tests.test_legacy345
 """
 import gzip
 import os
@@ -19,14 +19,14 @@ import tempfile
 import zlib
 
 if __package__ in (None, ''):
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from porttool.utils import (KernelImage, patch_binder, find_cave,
-                                rewrite_mtk_module_loads,
-                                classify_init_selinux_boot, MTK_MAGIC)
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from porttool.core.utils import (KernelImage, patch_binder, find_cave,
+                                     rewrite_mtk_module_loads,
+                                     classify_init_selinux_boot, MTK_MAGIC)
 else:
-    from .utils import (KernelImage, patch_binder, find_cave,
-                        rewrite_mtk_module_loads,
-                        classify_init_selinux_boot, MTK_MAGIC)
+    from ..core.utils import (KernelImage, patch_binder, find_cave,
+                              rewrite_mtk_module_loads,
+                              classify_init_selinux_boot, MTK_MAGIC)
 
 OK, BAD = [], []
 

@@ -5,9 +5,13 @@
 3. 文件/目录实际引用的数据块在块位图中标记为使用
 4. 目录项 file_type 与 inode 类型一致
 """
-import sys, ctypes
-from porttool.ext4 import Volume, InodeType, ext4_inode, ext4_extent, ext4_extent_idx, ext4_extent_header
-from porttool.symlink_fix import verify_gd_checksums, MARKER
+import os, sys, ctypes
+# 本脚本位于 tools/，独立启动时把工具根目录加入 sys.path，保证能导入 porttool 包
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from porttool.core.ext4 import Volume, InodeType, ext4_inode, ext4_extent, ext4_extent_idx, ext4_extent_header
+from porttool.core.symlink_fix import verify_gd_checksums, MARKER
 
 IMG = sys.argv[1] if len(sys.argv) > 1 else 'out/system.img'
 
@@ -93,6 +97,10 @@ def walk(inode, path):
         return
     for name, inode_n, ftype in inode.open_dir():
         if name in ('.', '..'):
+            continue
+        # mke2fs 生成的目录块会把未使用槽位留成 inode=0 / 空名的空目录项，
+        # 它不是有效引用，继续交给 get_inode() 会抛索引越界异常。
+        if inode_n == 0 or not name:
             continue
         child = v.get_inode(inode_n, ftype)
         # file_type 与 inode mode 类型一致性

@@ -23,10 +23,10 @@ from os import getcwd
 from pathlib import Path
 from multiprocessing.dummy import DummyProcess
 
-# 导入自定义模块（需确保这些模块存在于同级目录）
-from .configs import global_flags, support_chipset, support_chipset_portstep
-from .logtag import split_tag, tagline
-from .utils import portutils, tool_version
+# 导入自定义模块
+from ..core.configs import global_flags, support_chipset, support_chipset_portstep
+from ..core.logtag import split_tag, tagline
+from ..core.utils import portutils, tool_version
 from .update import (
     fetch_update_info,
     render_markdown,
@@ -36,6 +36,8 @@ from .update import (
     launch_update_installer,
     discard_update_files,
 )
+
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / 'assets'
 
 # 原生文件对话框存活计数：日志区的悬停聚焦不能在此期间抢焦点，
 # 否则 Windows 会把主窗口激活到文件对话框前面。
@@ -335,7 +337,7 @@ class LogLabel(scrolledtext.ScrolledText):
     """带滚动条的日志显示组件（线程安全：任意线程 print 只入队，主线程批量写入）
 
     支持按类别过滤：全部 / 只看设备属性 / 只看警告 / 只看错误。
-    类别完全由来源处的隐藏标记决定（见 porttool/logtag.py），接收端不做任何关键词猜测：
+    类别完全由来源处的隐藏标记决定（见 porttool/core/logtag.py），接收端不做任何关键词猜测：
     没有标记的行只在「全部」视图显示，不进任何过滤视图。
     完整历史保存在 _records，切换过滤时按历史重绘，已输出的日志同样受过滤影响。
     """
@@ -439,7 +441,7 @@ class MyUI(ttk.Labelframe):
         self._header_frame = ttk.Frame(self)
         # 左上角 LOGO（点击跳转作者主页）
         try:
-            _logo_img = PhotoImage(file=str(Path(__file__).resolve().parent / 'app_header.png'))
+            _logo_img = PhotoImage(file=str(_ASSETS_DIR / 'app_header.png'))
             self._logo_label = ttk.Label(self._header_frame, image=_logo_img, cursor='hand2')
             self._logo_label.image = _logo_img  # 防止被垃圾回收
             self._logo_label.pack(side='left', padx=(2, 6))
@@ -524,7 +526,7 @@ class MyUI(ttk.Labelframe):
         # 3. 标记为运行中，并禁用按钮（核心：防止重复点击）
         self.is_running = True
         self.port_button.config(state='disabled')
-        print("【提示】开始执行移植流程，按钮已禁用（流程结束后自动恢复）...", file=self.log)
+        print("【提示】开始执行移植流程...", file=self.log)
         
         try:
             # 当前移植方案（芯片类型下拉框）
@@ -715,7 +717,7 @@ class MyUI(ttk.Labelframe):
         return [p for p, v in self.lk_files if v.get()]
 
     def _lk_browse(self):
-        d = _askdirectory(parent=self, title='选择固件目录（GeekFlashTool readback 目录）')
+        d = _askdirectory(parent=self, title='选择固件目录（含 lk.img / lk2.img 等 LK 镜像）')
         if d:
             self.lk_dir_var.set(d)
             self._lk_detect()
@@ -730,7 +732,7 @@ class MyUI(ttk.Labelframe):
             self.lk_hint.config(text="目录不存在", foreground='red')
             self.lk_status.set("目录不存在")
             return
-        from .LKPatch import detect_lk_files, read_file, human_size
+        from ..core.LKPatch import detect_lk_files, read_file, human_size
         found = detect_lk_files(folder)
         if not found:
             self.lk_hint.config(text="该目录下没有 lk.img / lk2.img", foreground='red')
@@ -755,14 +757,14 @@ class MyUI(ttk.Labelframe):
         print(f"【LK检测】目录 {folder} 检测到 {len(found)} 个 LK 镜像", file=self.log)
 
     def _lk_scan(self):
-        from .LKPatch import scan_report
+        from ..core.LKPatch import scan_report
         if not self._lk_selected():
             print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
         scan_report(self.lk_dir_var.get().strip().strip('"'), self.log, self._lk_selected())
 
     def _lk_patch(self):
-        from .LKPatch import patch_files, _out_dir
+        from ..core.LKPatch import patch_files, _out_dir
         sel = self._lk_selected()
         if not sel:
             print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
@@ -775,14 +777,14 @@ class MyUI(ttk.Labelframe):
         self.last_outdir = _out_dir(folder)
 
     def _lk_verify(self):
-        from .LKPatch import verify_files
+        from ..core.LKPatch import verify_files
         if not self._lk_selected():
             print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
             return
         verify_files(self.lk_dir_var.get().strip().strip('"'), self.log, self._lk_selected())
 
     def _lk_restore(self):
-        from .LKPatch import restore_files
+        from ..core.LKPatch import restore_files
         sel = self._lk_selected()
         if not sel:
             print(tagline('warn', "请先选择固件目录并勾选要处理的镜像"), file=self.log)
@@ -829,7 +831,7 @@ class MyUI(ttk.Labelframe):
         # zip 输出仅对 OZIP / 高通 QC zip 型生效；其余格式为分区镜像流，弹窗提示并回退 img
         if out_type == 'zip':
             try:
-                from . import oppo_decrypt
+                from ..core import oppo_decrypt
                 _fmt = oppo_decrypt.detect_format(fw)
             except Exception:
                 _fmt = None
@@ -846,7 +848,7 @@ class MyUI(ttk.Labelframe):
 
         def task():
             try:
-                from . import oppo_decrypt
+                from ..core import oppo_decrypt
                 ok = oppo_decrypt.decrypt(fw, outdir, self.log, out_type=out_type)
                 msg = '解密完成' if ok else '解密失败，请查看日志'
             except Exception as e:
@@ -1037,6 +1039,7 @@ class MyUI(ttk.Labelframe):
             'replace_firmware': '硬件固件 firmware',
             'replace_firmware_ext': '硬件固件 firmware·扩展（vendor 分区）',
             'replace_fstab': 'fstab 挂载表',
+            'align_fstab': 'fstab 名称对齐（按 init.rc 挂载引用对齐挂载表文件名）',
             'replace_gps': 'GPS HAL',
             'replace_gralloc': '显示合成 HAL（gralloc）',
             'replace_gralloc_ext': '显示合成 HAL（gralloc）·扩展（lib64/vendor/extra）',
@@ -1055,7 +1058,7 @@ class MyUI(ttk.Labelframe):
             'replace_ril': '基带 RIL',
             'replace_ril_ext': '基带 RIL·扩展（vendor 部分）',
             'replace_sensors': '传感器 HAL',
-            'replace_thermal': '温控 HAL',
+            'replace_thermal': '温控配置 .tp（底包热表，防开机温控崩溃）',
             'replace_vibrator': '震动 HAL',
             'replace_wifi': 'WiFi',
             'selinux_permissive': 'SELinux 宽容模式',
@@ -1066,7 +1069,7 @@ class MyUI(ttk.Labelframe):
             'change_model': '同步设备型号',
             'change_platform': '同步平台/芯片信息',
             'change_timezone': '同步时区',
-            'fit_density': '同步屏幕 DPI',
+            'fit_density': '同步屏幕 DPI / 旋转方向',
             'fix_storage': '存储修复·boot侧（收敛外置存储）',
             'fix_storage_system': '存储修复·system侧（仅当boot侧修复失效时可尝试）',
             'generate_script': '生成刷机脚本',
@@ -1450,7 +1453,7 @@ class MyUI(ttk.Labelframe):
         ttk.Label(bottom_row, text=f"版本号：{tool_version}", font=('Microsoft YaHei', 8), foreground='gray').pack(side='left')
 
         # 仓库图标（点击跳转对应仓库，靠右显示）
-        _icon_dir = Path(__file__).resolve().parent
+        _icon_dir = _ASSETS_DIR
         _repos = [
             (_icon_dir / 'icon_github.png', 'https://github.com/LJY-33684/mtk-garbage-porttool-master'),
             (_icon_dir / 'icon_gitee.png', 'https://gitee.com/Q3368436451/mtk-garbage-porttool-master'),
@@ -1515,7 +1518,7 @@ class MyUI(ttk.Labelframe):
         """设置窗口图标：Windows 用透明标题栏 ico，其他平台用 png。"""
         try:
             top = self.winfo_toplevel()
-            icon_dir = Path(__file__).resolve().parent
+            icon_dir = _ASSETS_DIR
             ico_path = icon_dir / 'app_blank.ico'
             png_path = icon_dir / 'app.png'
             if os.name == 'nt':
