@@ -2,7 +2,7 @@
 
 > **언어 / Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> 현재 버전: **2.0.0.001**
+> 현재 버전: **2.0.0.002**
 
 > **저장소:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@
 <a name="screenshots"></a>
 ## 스크린샷
 
-새 PyQt6 인터페이스(2.0.0.001):
+새 PyQt6 인터페이스(2.0.0.002):
 
 <img width="1250" alt="시스템 포팅" src="screenshots/port.png" />
 <img width="1250" alt="LK 경고 제거" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@
 <a name="recent-updates"></a>
 ## 최근 업데이트
 
-- **2.0.0.001**(UI 개편: PyQt6 + 성능 최적화)
+- **2.0.0.002**(UI 개편: PyQt6 + 성능 최적화)
+  - **업데이트 설치 프로그램**: Windows 11에서 자동 업데이트 설치 프로그램이 멈추는 문제를 수정했습니다. `2.0.0.001` 및 이전 버전에서는 앱 내 업데이트 버튼을 사용하지 말고 수동으로 다운로드해 파일을 교체하세요. 설치 프로그램이 이미 멈춘 경우 컴퓨터를 다시 시작하세요. `2.0.0.002`로 업그레이드하면 자동 업데이트가 정상적으로 동작합니다.
   - **성능 최적화**: ZIP과 ext4 풀기/패키징을 멀티스레드로 가속. 풀기 결과, 항목 순서, CRC, 권한 속성은 단일 스레드 버전과 일치합니다.
   - **ZIP 압축 해제/패키징**: `ziputil.decompress`는 항목별 병렬 압축 해제(스레드마다 독립된 `ZipFile` 핸들, 기본 최대 4스레드). `ziputil.compress`는 CRC와 deflate 데이터를 병렬 계산하고 메인 스레드가 원래 순서대로 기록(기본 최대 8스레드). 경로 이탈 검사, 손상된 아카이브 오류 메시지와 미완성 산출물 정리, 심볼릭 링크 표식 왕복, 임시 파일 정리는 그대로 유지됩니다.
   - **ext4 풀기**: `Extractor`는 1MiB 이상 큰 파일을 병렬로 읽고 씁니다(스레드마다 독립 이미지 핸들, 기본 2스레드). 작은 파일, 메타데이터, 심볼릭 링크는 원래 순서대로 처리하며 결과는 단일 스레드 버전과 바이트 단위로 일치합니다.

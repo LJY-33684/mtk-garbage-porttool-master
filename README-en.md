@@ -2,7 +2,7 @@
 
 > **Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> Current version: **2.0.0.001**
+> Current version: **2.0.0.002**
 
 > **Repository:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@ This tool is intended only for technical learning and exchange regarding ROM por
 <a name="screenshots"></a>
 ## Software Screenshots
 
-New PyQt6 interface (2.0.0.001):
+New PyQt6 interface (2.0.0.002):
 
 <img width="1250" alt="System porting" src="screenshots/port.png" />
 <img width="1250" alt="LK warning removal" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ New PyQt6 interface (2.0.0.001):
 <a name="recent-updates"></a>
 ## Recent Updates
 
-- **2.0.0.001** (UI rebuilt with PyQt6 + parallel ZIP/ext4)
+- **2.0.0.002** (UI rebuilt with PyQt6 + parallel ZIP/ext4)
+  - **Update installer**: fixed the auto-updater hanging on Windows 11. Users on `2.0.0.001` and earlier must download and replace the files manually instead of using the in-app update button; if the installer is already stuck, restart your computer. Auto-update works normally after upgrading to `2.0.0.002`.
   - **Performance**: multi-threaded ZIP and ext4 unpacking/repacking; outputs, entry order, CRC and permission attributes match the single-threaded version.
   - **ZIP I/O**: `ziputil.decompress` unpacks entries in parallel (each worker has its own `ZipFile` handle, up to 4 threads by default); `ziputil.compress` computes CRC and deflate data in parallel and writes entries in original order from the main thread (up to 8 threads by default). Path-traversal validation, localized corrupt-archive errors, partial-output cleanup, symlink marker round-tripping and temp-file cleanup are preserved.
   - **ext4 extraction**: `Extractor` reads/writes files ≥1 MiB in parallel (one image handle per worker, 2 threads by default); small files, metadata and symlinks keep their original order; output matches the single-threaded version byte for byte.

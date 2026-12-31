@@ -352,7 +352,7 @@ def _print_rows(std, title, rows):
         print(tagline('prop', f"{prefix}{k}：{v}"), file=std)
 
 
-tool_author = 'affggh'; tool_version = '2.0.0.001'
+tool_author = 'affggh'; tool_version = '2.0.0.002'
 
 class proputil:
     def __init__(self, propfile: str):

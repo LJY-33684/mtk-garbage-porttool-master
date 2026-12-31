@@ -2,7 +2,7 @@
 
 > **Idioma / Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> Versão atual: **2.0.0.001**
+> Versão atual: **2.0.0.002**
 
 > **Repositórios:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@ A ferramenta destina-se apenas ao aprendizado e troca de conhecimento sobre port
 <a name="screenshots"></a>
 ## Capturas de tela
 
-Nova interface PyQt6 (2.0.0.001):
+Nova interface PyQt6 (2.0.0.002):
 
 <img width="1250" alt="Port do sistema" src="screenshots/port.png" />
 <img width="1250" alt="Remoção de avisos do LK" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ Nova interface PyQt6 (2.0.0.001):
 <a name="recent-updates"></a>
 ## Atualizações recentes
 
-- **2.0.0.001** (interface reformulada em PyQt6 + otimização de desempenho)
+- **2.0.0.002** (interface reformulada em PyQt6 + otimização de desempenho)
+  - **Instalador de atualização**: corrigido o travamento do instalador de atualização automática no Windows 11. Usuários da versão `2.0.0.001` e anteriores devem baixar e substituir os arquivos manualmente, sem usar o botão de atualização do aplicativo; se o instalador já travou, reinicie o computador. Após atualizar para `2.0.0.002`, a atualização automática volta a funcionar normalmente.
   - **Desempenho**: descompactação/empacotamento de ZIP e ext4 multithread; resultados, ordem dos itens, CRC e atributos de permissão iguais à versão single-thread.
   - **ZIP**: `ziputil.decompress` descompacta itens em paralelo (cada thread tem seu próprio handle `ZipFile`, padrão até 4 threads); `ziputil.compress` calcula CRC e dados deflate em paralelo e a thread principal grava na ordem original (padrão até 8 threads). Validação de traversal de caminho, mensagens de erro para arquivo corrompido e limpeza de parcialmente escritos, ida e volta dos marcadores de symlink e limpeza de temporários foram mantidas.
   - **Descompactação ext4**: `Extractor` lê e grava arquivos ≥1 MiB em paralelo (um handle de imagem por thread, padrão 2 threads); arquivos pequenos, metadados e symlinks seguem a ordem original; o resultado é idêntico byte a byte à versão single-thread.

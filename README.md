@@ -2,7 +2,7 @@
 
 > **语言 / Language**：[简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> 当前版本：**2.0.0.001**
+> 当前版本：**2.0.0.002**
 
 > **仓库地址：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@
 <a name="screenshots"></a>
 ## 软件截图
 
-PyQt6 全新界面（2.0.0.001）：
+PyQt6 全新界面（2.0.0.002）：
 
 <img width="1250" alt="系统移植" src="screenshots/port.png" />
 <img width="1250" alt="LK 去警告" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ PyQt6 全新界面（2.0.0.001）：
 <a name="recent-updates"></a>
 ## 近期更新
 
-- **2.0.0.001**（界面重构：PyQt6 + 性能优化）
+- **2.0.0.002**（界面重构：PyQt6 + 性能优化）
+  - **更新安装器**：修复 Windows 11 下自动更新安装器卡死的问题；`2.0.0.001` 及更早版本请手动下载并手动替换，不要在旧版内点击更新；若安装器已卡死，请重启电脑。升级到 `2.0.0.002` 后自动更新恢复正常。
   - **性能优化**：ZIP 与 ext4 解包/打包多线程加速；解包产物、条目顺序、CRC 与权限属性与单线程版本一致。
   - **ZIP 解压/打包**：`ziputil.decompress` 按条目多线程解压（每线程独立 `ZipFile` 句柄，默认最多 4 线程）；`ziputil.compress` 并行计算 CRC 与 deflate 数据并由主线程按原顺序写包（默认最多 8 线程）。路径穿越校验、损坏包中文报错与半成品清理、符号链接标记往返、临时文件清理保持一致。
   - **ext4 解包**：`Extractor` 对不小于 1 MiB 的大文件并行读取写出（每线程独立镜像句柄，默认 2 线程），小文件、元数据与符号链接仍按原顺序处理；解包产物与单线程版本逐字节一致。

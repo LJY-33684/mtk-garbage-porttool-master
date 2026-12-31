@@ -2,7 +2,7 @@
 
 > **Sprache / Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> Aktuelle Version: **2.0.0.001**
+> Aktuelle Version: **2.0.0.002**
 
 > **Repositorys:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@ Dieses Tool dient ausschließlich dem Lernen und Austausch über ROM-Porting. Ve
 <a name="screenshots"></a>
 ## Screenshots
 
-Neue PyQt6-Oberfläche (2.0.0.001):
+Neue PyQt6-Oberfläche (2.0.0.002):
 
 <img width="1250" alt="Systemportierung" src="screenshots/port.png" />
 <img width="1250" alt="LK-Warnungsentfernung" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ Neue PyQt6-Oberfläche (2.0.0.001):
 <a name="recent-updates"></a>
 ## Letzte Änderungen
 
-- **2.0.0.001** (neue PyQt6-Oberfläche + Leistungsoptimierung)
+- **2.0.0.002** (neue PyQt6-Oberfläche + Leistungsoptimierung)
+  - **Update-Installer**: Das Hängenbleiben des Auto-Update-Installers unter Windows 11 wurde behoben. Benutzer von `2.0.0.001` und älteren Versionen müssen die Dateien manuell herunterladen und ersetzen, statt die Update-Schaltfläche in der App zu verwenden; falls der Installer bereits hängt, starten Sie den Computer neu. Nach dem Update auf `2.0.0.002` funktioniert die automatische Aktualisierung wieder normal.
   - **Leistung**: ZIP- und ext4-Entpacken/Packen multithreaded; Ergebnisse, Eintragsreihenfolge, CRC und Berechtigungsattribute identisch zur Einzelthread-Version.
   - **ZIP**: `ziputil.decompress` entpackt Einträge parallel (jeder Thread mit eigenem `ZipFile`-Handle, standardmäßig bis 4 Threads); `ziputil.compress` berechnet CRC und Deflate-Daten parallel, der Hauptthread schreibt in Originalreihenfolge (standardmäßig bis 8 Threads). Pfad-Traversal-Prüfung, lokalisierte Fehler bei beschädigten Archiven samt Aufräumen halber Dateien, Symlink-Markierungen und Temp-Dateibereinigung bleiben erhalten.
   - **ext4-Entpacken**: `Extractor` liest/schreibt Dateien ≥1 MiB parallel (eigenes Image-Handle pro Thread, standardmäßig 2 Threads); kleine Dateien, Metadaten und Symlinks bleiben in Originalreihenfolge; Ergebnis bytegleich zur Einzelthread-Version.

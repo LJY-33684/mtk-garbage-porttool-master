@@ -2,7 +2,7 @@
 
 > **Ngôn ngữ / Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> Phiên bản hiện tại: **2.0.0.001**
+> Phiên bản hiện tại: **2.0.0.002**
 
 > **Kho mã nguồn:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@ Công cụ chỉ dùng cho học tập và trao đổi kỹ thuật port ROM. Kh
 <a name="screenshots"></a>
 ## Ảnh chụp màn hình
 
-Giao diện PyQt6 mới (2.0.0.001):
+Giao diện PyQt6 mới (2.0.0.002):
 
 <img width="1250" alt="Port hệ thống" src="screenshots/port.png" />
 <img width="1250" alt="Gỡ cảnh báo LK" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ Giao diện PyQt6 mới (2.0.0.001):
 <a name="recent-updates"></a>
 ## Cập nhật gần đây
 
-- **2.0.0.001** (làm lại giao diện: PyQt6 + tối ưu hiệu năng)
+- **2.0.0.002** (làm lại giao diện: PyQt6 + tối ưu hiệu năng)
+  - **Trình cài đặt cập nhật**: đã sửa lỗi trình cài đặt tự cập nhật bị treo trên Windows 11. Người dùng `2.0.0.001` và các bản cũ hơn hãy tải xuống và thay thế tệp thủ công, không dùng nút cập nhật trong ứng dụng; nếu trình cài đặt đã bị treo, hãy khởi động lại máy tính. Sau khi nâng cấp lên `2.0.0.002`, tự động cập nhật hoạt động bình thường.
   - **Hiệu năng**: giải nén/đóng gói ZIP và ext4 đa luồng; kết quả giải nén, thứ tự mục, CRC và thuộc tính quyền giống bản đơn luồng.
   - **ZIP**: `ziputil.decompress` giải nén từng mục song song (mỗi luồng có `ZipFile` riêng, mặc định tối đa 4 luồng); `ziputil.compress` tính CRC và dữ liệu deflate song song rồi luồng chính ghi theo thứ tự gốc (mặc định tối đa 8 luồng). Kiểm tra đường dẫn thoát ra ngoài, thông báo lỗi tiếng Trung cho gói hỏng và dọn sản phẩm dở, khôi phục dấu liên kết tượng trưng, dọn tệp tạm đều giữ nguyên.
   - **Giải nén ext4**: `Extractor` đọc/ghi song song các tệp từ 1 MiB trở lên (mỗi luồng một handle ảnh riêng, mặc định 2 luồng); tệp nhỏ, metadata và liên kết tượng trưng vẫn theo thứ tự gốc; kết quả khớp từng byte với bản đơn luồng.

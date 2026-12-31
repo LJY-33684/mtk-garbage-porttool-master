@@ -2,7 +2,7 @@
 
 > **言語 / Language**：[简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> 現在のバージョン：**2.0.0.001**
+> 現在のバージョン：**2.0.0.002**
 
 > **リポジトリ：**
 > - **GitHub**：https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@
 <a name="screenshots"></a>
 ## スクリーンショット
 
-新しい PyQt6 UI（2.0.0.001）：
+新しい PyQt6 UI（2.0.0.002）：
 
 <img width="1250" alt="システム移植" src="screenshots/port.png" />
 <img width="1250" alt="LK 警告除去" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@
 <a name="recent-updates"></a>
 ## 最近の更新
 
-- **2.0.0.001**（UI 刷新：PyQt6 + 性能最適化）
+- **2.0.0.002**（UI 刷新：PyQt6 + 性能最適化）
+  - **更新インストーラー**：Windows 11 で自動更新インストーラーがフリーズする問題を修正しました。`2.0.0.001` 以前のバージョンでは、アプリ内の更新ボタンを使わず、手動でダウンロードしてファイルを置き換えてください。インストーラーがすでにフリーズしている場合は、パソコンを再起動してください。`2.0.0.002` へアップグレードすると、自動更新が正常に動作します。
   - **性能最適化**：ZIP と ext4 の展開／再パッケージをマルチスレッド化。展開結果、項目順、CRC、権限属性はシングルスレッド版と一致します。
   - **ZIP 展開／パッケージ**：`ziputil.decompress` は項目単位で並列展開（各スレッドが独立した `ZipFile` ハンドルを持ち、既定は最大 4 スレッド）。`ziputil.compress` は CRC と deflate データを並列計算し、メインスレッドが元の順序で書き込みます（既定は最大 8 スレッド）。パストラバーサル検査、破損アーカイブのエラーメッセージ、途中の出力の削除、シンボリックリンクマーカーの往復、一時ファイルの削除は従来どおりです。
   - **ext4 展開**：`Extractor` は 1 MiB 以上の大きなファイルを並列に読み書きし（各スレッド独立のイメージハンドル、既定 2 スレッド）、小さなファイル、メタデータ、シンボリックリンクは元の順序で処理します。結果はシングルスレッド版とバイト単位で一致します。

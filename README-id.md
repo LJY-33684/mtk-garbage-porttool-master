@@ -2,7 +2,7 @@
 
 > **Bahasa / Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> Versi saat ini: **2.0.0.001**
+> Versi saat ini: **2.0.0.002**
 
 > **Repositori:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@ Alat ini hanya untuk pembelajaran dan pertukaran teknologi porting ROM. Jangan g
 <a name="screenshots"></a>
 ## Tangkapan Layar
 
-Antarmuka PyQt6 baru (2.0.0.001):
+Antarmuka PyQt6 baru (2.0.0.002):
 
 <img width="1250" alt="Porting sistem" src="screenshots/port.png" />
 <img width="1250" alt="Hapus peringatan LK" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ Antarmuka PyQt6 baru (2.0.0.001):
 <a name="recent-updates"></a>
 ## Pembaruan Terbaru
 
-- **2.0.0.001** (UI baru PyQt6 + optimasi performa)
+- **2.0.0.002** (UI baru PyQt6 + optimasi performa)
+  - **Program penginstal pembaruan**: memperbaiki pembaruan otomatis yang macet di Windows 11. Pengguna `2.0.0.001` dan versi lebih lama harus mengunduh dan mengganti file secara manual, jangan gunakan tombol pembaruan di aplikasi; jika penginstal sudah macet, mulai ulang komputer. Setelah memperbarui ke `2.0.0.002`, pembaruan otomatis kembali normal.
   - **Performa**: ekstrak/kemas ZIP dan ext4 multi-thread; hasil ekstrak, urutan item, CRC, dan atribut izin sama dengan versi single-thread.
   - **ZIP**: `ziputil.decompress` mengekstrak item secara paralel (tiap thread memiliki handle `ZipFile` sendiri, bawaan maksimal 4 thread); `ziputil.compress` menghitung CRC dan data deflate secara paralel lalu thread utama menulis sesuai urutan asli (bawaan maksimal 8 thread). Pemeriksaan path traversal, pesan error arsip rusak dan pembersihan hasil setengah jadi, pertukaran penanda symlink, pembersihan file sementara tetap dipertahankan.
   - **Ekstrak ext4**: `Extractor` membaca/menulis file ≥1 MiB secara paralel (tiap thread handle image sendiri, bawaan 2 thread); file kecil, metadata, dan symlink tetap berurutan; hasil identik byte demi byte dengan versi single-thread.

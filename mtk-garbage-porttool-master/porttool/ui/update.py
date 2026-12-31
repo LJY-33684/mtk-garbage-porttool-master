@@ -640,13 +640,17 @@ def launch_update_installer(stage_root, zip_path=None, wait_pid=None):
             newline="\r\n",
         )
         cmd_exe = os.environ.get("ComSpec") or r"C:\Windows\System32\cmd.exe"
+        # Windows 11 默认终端下，DETACHED_PROCESS 会让 cmd 无控制台，脚本里的
+        # tasklist / find / ping 各自新建可见终端窗口；其中 find 在管道输入
+        # 失效时会阻塞在控制台输入上，导致替换脚本卡死、更新永远不落地。
+        # CREATE_NO_WINDOW 给整棵子进程树一个隐藏控制台，脚本可正常执行且不弹窗。
         subprocess.Popen(
             [cmd_exe, "/c", str(script)],
             cwd=str(app_root),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
             close_fds=True,
         )
     else:

@@ -2,7 +2,7 @@
 
 > **Idioma / Language**: [简体中文](README.md) · [繁體中文](README-zh-TW.md) · [English](README-en.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Русский](README-ru.md) · [Tiếng Việt](README-vi.md) · [Bahasa Indonesia](README-id.md) · [Português (Brasil)](README-pt-BR.md) · [Español](README-es.md) · [Deutsch](README-de.md) · [ไทย](README-th.md)
 
-> Versión actual: **2.0.0.001**
+> Versión actual: **2.0.0.002**
 
 > **Repositorios:**
 > - **GitHub**: https://github.com/LJY-33684/mtk-garbage-porttool-master
@@ -324,7 +324,7 @@ Esta herramienta es solo para el aprendizaje e intercambio técnico sobre port d
 <a name="screenshots"></a>
 ## Capturas de pantalla
 
-Nueva interfaz PyQt6 (2.0.0.001):
+Nueva interfaz PyQt6 (2.0.0.002):
 
 <img width="1250" alt="Port del sistema" src="screenshots/port.png" />
 <img width="1250" alt="Eliminación de avisos de LK" src="screenshots/lk.png" />
@@ -350,7 +350,8 @@ Nueva interfaz PyQt6 (2.0.0.001):
 <a name="recent-updates"></a>
 ## Actualizaciones recientes
 
-- **2.0.0.001** (interfaz reformada en PyQt6 + optimización de rendimiento)
+- **2.0.0.002** (interfaz reformada en PyQt6 + optimización de rendimiento)
+  - **Instalador de actualización**: corregido el bloqueo del instalador de actualización automática en Windows 11. Los usuarios de `2.0.0.001` y versiones anteriores deben descargar y reemplazar los archivos manualmente, sin usar el botón de actualización de la aplicación; si el instalador ya se ha bloqueado, reinicie el equipo. Tras actualizar a `2.0.0.002`, la actualización automática vuelve a funcionar con normalidad.
   - **Rendimiento**: descompresión/empaquetado de ZIP y ext4 multihilo; resultados, orden de elementos, CRC y atributos de permisos iguales a la versión de un solo hilo.
   - **ZIP**: `ziputil.decompress` descomprime elementos en paralelo (cada hilo tiene su propio manejador `ZipFile`, por defecto hasta 4 hilos); `ziputil.compress` calcula CRC y datos deflate en paralelo y el hilo principal escribe en el orden original (por defecto hasta 8 hilos). Se mantienen la validación de traversal de rutas, los errores localizados de archivos corruptos y la limpieza de productos parciales, el ida y vuelta de marcadores de enlace simbólico y la limpieza de temporales.
   - **Extracción ext4**: `Extractor` lee y escribe en paralelo archivos ≥1 MiB (un manejador de imagen por hilo, por defecto 2 hilos); archivos pequeños, metadatos y enlaces simbólicos conservan el orden original; el resultado coincide byte a byte con la versión de un solo hilo.
